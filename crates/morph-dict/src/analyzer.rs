@@ -6,7 +6,7 @@ use crate::dict::Dictionary;
 use crate::error::Error;
 use crate::image::ByteImage;
 use crate::lattice::Lattice;
-use crate::profile::DictionaryProfile;
+use crate::profile::{DictionaryProfile, Emission};
 use crate::viterbi::{self, Morpheme};
 use alloc::string::String;
 use alloc::sync::Arc;
@@ -81,38 +81,49 @@ impl Analyzer {
         Ok(out)
     }
 
-    /// The index units of `text`: each morpheme whose part of speech the profile keeps, as its
-    /// lemma, or as its surface when the lemma is `*` or empty. Whitespace-only surfaces are
-    /// skipped, which makes analysis idempotent over its own space-joined output.
+    /// The index units of `text`: for each morpheme whose part of speech the profile keeps, the
+    /// forms its [`Emission`] names, in input order. A lemma column holding `*` or nothing falls
+    /// back to the surface. Whitespace-only surfaces are skipped, which makes
+    /// [`Emission::Lemma`] and [`Emission::Surface`] analysis idempotent over its own space-joined
+    /// output.
     ///
     /// # Errors
     ///
     /// As [`Self::morphemes`].
     pub fn analyze(&self, text: &str) -> Result<Vec<String>, Error> {
-        let units = self
-            .morphemes(text)?
-            .into_iter()
-            .filter_map(|morpheme| self.unit(morpheme))
-            .collect();
+        let mut units = Vec::new();
+        for morpheme in self.morphemes(text)? {
+            self.push_units(morpheme, &mut units);
+        }
         Ok(units)
     }
 
-    fn unit(&self, morpheme: Morpheme) -> Option<String> {
+    fn push_units(&self, morpheme: Morpheme, units: &mut Vec<String>) {
         if morpheme.surface().trim().is_empty() {
-            return None;
+            return;
         }
         let mut columns = morpheme.feature().split(',');
         let category = columns.next().unwrap_or("*");
         if self.profile.drops(category) {
-            return None;
+            return;
         }
         let lemma = self
             .profile
             .lemma_column()
             .and_then(|column| column.checked_sub(1))
             .and_then(|skip| columns.nth(skip))
-            .filter(|lemma| *lemma != "*" && !lemma.is_empty())
-            .map(String::from);
-        Some(lemma.unwrap_or_else(|| morpheme.into_surface()))
+            .filter(|lemma| *lemma != "*" && !lemma.is_empty());
+        match (self.profile.emission(), lemma) {
+            (Emission::Lemma, Some(lemma)) => units.push(String::from(lemma)),
+            (Emission::LemmaAndSurface, Some(lemma)) => {
+                units.push(String::from(lemma));
+                if lemma != morpheme.surface() {
+                    units.push(morpheme.into_surface());
+                }
+            }
+            (Emission::Lemma | Emission::LemmaAndSurface, None) | (Emission::Surface, _) => {
+                units.push(morpheme.into_surface());
+            }
+        }
     }
 }

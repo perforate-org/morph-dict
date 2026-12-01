@@ -20,6 +20,7 @@ const MAX_LOOKUP_BYTES: usize = 64;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DictionaryProfile {
     lemma_column: Option<usize>,
+    emission: Emission,
     drop_categories: Vec<String>,
     drop_prefixes: Vec<String>,
     max_lookup_bytes: usize,
@@ -34,6 +35,7 @@ impl DictionaryProfile {
     pub fn japanese_ipadic() -> Self {
         Self {
             lemma_column: Some(6),
+            emission: Emission::Lemma,
             drop_categories: owned(&["助詞", "助動詞", "記号", "接頭辞", "接尾辞", "フィラー"]),
             drop_prefixes: Vec::new(),
             max_lookup_bytes: MAX_LOOKUP_BYTES,
@@ -52,6 +54,7 @@ impl DictionaryProfile {
     pub fn korean_mecab_ko_dic() -> Self {
         Self {
             lemma_column: Some(3),
+            emission: Emission::Lemma,
             drop_categories: Vec::new(),
             drop_prefixes: owned(&[
                 "J", "E", "XSN", "XSV", "XSA", "SF", "SE", "SC", "SSC", "SSO", "SP", "SY", "SW",
@@ -68,6 +71,19 @@ impl DictionaryProfile {
     pub const fn with_max_line_bytes(mut self, max_line_bytes: usize) -> Self {
         self.max_line_bytes = max_line_bytes;
         self
+    }
+
+    /// The same profile emitting `emission`'s forms of each kept morpheme.
+    #[must_use]
+    pub const fn with_emission(mut self, emission: Emission) -> Self {
+        self.emission = emission;
+        self
+    }
+
+    /// Which forms of a kept morpheme become units.
+    #[must_use]
+    pub const fn emission(&self) -> Emission {
+        self.emission
     }
 
     /// The feature column emitted as the lemma; `None` emits every kept surface as is.
@@ -109,6 +125,25 @@ impl DictionaryProfile {
             .iter()
             .any(|p| subtag.starts_with(p.as_str()))
     }
+}
+
+/// Which forms of a kept morpheme become index units.
+///
+/// The lemma conflates inflections (住んで and 住む both index as 住む), but the dictionary's
+/// segmentation of a query and of a document can disagree, and a lemma the dictionary guesses
+/// wrong loses the match outright. Emitting the surface as well keeps the literal form findable
+/// at the cost of more postings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Emission {
+    /// The lemma, or the surface when the lemma column holds `*` or nothing.
+    #[default]
+    Lemma,
+    /// The surface only: the text as the dictionary segmented it.
+    Surface,
+    /// The lemma, then the surface when it differs from the lemma, so a morpheme whose two forms
+    /// agree still counts once.
+    LemmaAndSurface,
 }
 
 fn owned(items: &[&str]) -> Vec<String> {

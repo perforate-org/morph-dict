@@ -4,8 +4,8 @@
 mod fixture;
 
 use morph_dict::{
-    Analyzer, ByteImage, ContainerError, DictionaryError, DictionaryProfile, Error, HeapImage,
-    ImageKind, container,
+    Analyzer, ByteImage, ContainerError, DictionaryError, DictionaryProfile, Emission, Error,
+    HeapImage, ImageKind, container,
 };
 use proptest::prelude::*;
 extern crate alloc;
@@ -41,6 +41,37 @@ fn lemma_column_placeholders_fall_back_to_the_surface() {
     assert_eq!(a.analyze("ネコ").unwrap(), ["猫"]);
     assert_eq!(a.analyze("猫").unwrap(), ["猫"]);
     assert_eq!(a.analyze("犬").unwrap(), ["犬"]);
+}
+
+#[expect(clippy::expect_used, reason = "every test needs the fixture to open")]
+fn emitting(emission: Emission) -> Analyzer {
+    open(
+        &fixture::images(),
+        DictionaryProfile::japanese_ipadic().with_emission(emission),
+    )
+    .expect("the fixture opens")
+}
+
+#[test]
+fn emission_picks_the_forms_of_each_kept_morpheme() {
+    assert_eq!(
+        DictionaryProfile::japanese_ipadic().emission(),
+        Emission::Lemma
+    );
+    let text = "ネコは猫abc";
+    assert_eq!(
+        emitting(Emission::Lemma).analyze(text).unwrap(),
+        ["猫", "猫", "abc"]
+    );
+    assert_eq!(
+        emitting(Emission::Surface).analyze(text).unwrap(),
+        ["ネコ", "猫", "abc"]
+    );
+    // The surface follows its lemma only where the two differ; a dropped particle emits neither.
+    assert_eq!(
+        emitting(Emission::LemmaAndSurface).analyze(text).unwrap(),
+        ["猫", "ネコ", "猫", "abc"]
+    );
 }
 
 #[test]
@@ -230,6 +261,9 @@ fn text() -> impl Strategy<Value = String> {
             Just('た'),
             Just('る'),
             Just('は'),
+            Just('ネ'),
+            Just('コ'),
+            Just('猫'),
             proptest::char::range('a', 'z'),
             any::<char>(),
             Just('\n'),
@@ -256,6 +290,31 @@ proptest! {
     #[test]
     fn analysis_is_idempotent_over_its_output(input in text()) {
         let a = analyzer();
+        let units = a.analyze(&input).unwrap();
+        prop_assert_eq!(a.analyze(&units.join(" ")).unwrap(), units);
+    }
+
+    #[test]
+    fn dual_emission_is_lemma_merged_with_surface(input in text()) {
+        // Morpheme by morpheme, the dual units are the lemma unit then the surface unit, the
+        // second left out when it repeats the first.
+        let lemmas = emitting(Emission::Lemma).analyze(&input).unwrap();
+        let surfaces = emitting(Emission::Surface).analyze(&input).unwrap();
+        prop_assert_eq!(lemmas.len(), surfaces.len());
+        let merged: Vec<String> = lemmas
+            .into_iter()
+            .zip(surfaces)
+            .flat_map(|(lemma, surface)| {
+                let surface = (surface != lemma).then_some(surface);
+                core::iter::once(lemma).chain(surface)
+            })
+            .collect();
+        prop_assert_eq!(emitting(Emission::LemmaAndSurface).analyze(&input).unwrap(), merged);
+    }
+
+    #[test]
+    fn surface_analysis_is_idempotent_over_its_output(input in text()) {
+        let a = emitting(Emission::Surface);
         let units = a.analyze(&input).unwrap();
         prop_assert_eq!(a.analyze(&units.join(" ")).unwrap(), units);
     }
