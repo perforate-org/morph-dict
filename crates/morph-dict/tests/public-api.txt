@@ -60,6 +60,10 @@ pub morph_dict::DictionaryError::VersionMismatch::found: u32
 impl core::error::Error for morph_dict::DictionaryError
 impl core::fmt::Display for morph_dict::DictionaryError
 pub fn morph_dict::DictionaryError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+#[non_exhaustive] pub enum morph_dict::Emission
+pub morph_dict::Emission::Lemma
+pub morph_dict::Emission::LemmaAndSurface
+pub morph_dict::Emission::Surface
 #[non_exhaustive] pub enum morph_dict::Error
 pub morph_dict::Error::Container(morph_dict::ContainerError)
 pub morph_dict::Error::Dictionary
@@ -98,12 +102,14 @@ pub fn morph_dict::Analyzer::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::
 pub struct morph_dict::DictionaryProfile
 impl morph_dict::DictionaryProfile
 pub fn morph_dict::DictionaryProfile::drops(&self, &str) -> bool
+pub const fn morph_dict::DictionaryProfile::emission(&self) -> morph_dict::Emission
 pub fn morph_dict::DictionaryProfile::japanese_ipadic() -> Self
 pub fn morph_dict::DictionaryProfile::korean_mecab_ko_dic() -> Self
 pub const fn morph_dict::DictionaryProfile::lemma_column(&self) -> core::option::Option<usize>
 pub const fn morph_dict::DictionaryProfile::max_line_bytes(&self) -> usize
 pub const fn morph_dict::DictionaryProfile::max_lookup_bytes(&self) -> usize
 pub const fn morph_dict::DictionaryProfile::unk_max_group_bytes(&self) -> usize
+pub const fn morph_dict::DictionaryProfile::with_emission(self, morph_dict::Emission) -> Self
 pub const fn morph_dict::DictionaryProfile::with_max_line_bytes(self, usize) -> Self
 pub struct morph_dict::HeapImage(_)
 impl morph_dict::HeapImage

@@ -43,5 +43,5 @@ mod viterbi;
 pub use analyzer::Analyzer;
 pub use error::{ContainerError, DictionaryError, Error, ImageKind};
 pub use image::{ByteImage, HeapImage, OutOfBounds};
-pub use profile::DictionaryProfile;
+pub use profile::{DictionaryProfile, Emission};
 pub use viterbi::Morpheme;
