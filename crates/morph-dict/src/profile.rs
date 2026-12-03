@@ -50,8 +50,7 @@ impl DictionaryProfile {
     /// `POS,semantic,jongseong,reading,type,first POS,last POS,analysis`. Column 3 is the
     /// written form; an entry that spans several morphemes (type `Inflect`, or a tag such as
     /// `VV+EP`) spells its morphemes out in column 7 (`가/VV/*+았/EP/*` for `갔`), and its lemma
-    /// is the first of them (`가`), so 갔다 and 가요 share a term. Measured on MIRACL-ko and
-    /// MLDR-ko, this stem beats the written form by 0.01 to 0.05 nDCG@10.
+    /// is the first of them (`가`), so 갔다 and 가서 share a term.
     ///
     /// Compound tags make exact matching unusable, so drops match the first `+`-separated subtag
     /// by prefix: particles (J), endings (E), suffixes (XSN, XSV, XSA), the copula (VCP),

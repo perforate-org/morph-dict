@@ -81,7 +81,8 @@ impl Dictionary {
         length: usize,
         out: &mut Vec<DictEntry>,
     ) -> Result<(), Error> {
-        self.unknown.prefix_entries_into(category.name(), out)?;
+        self.unknown
+            .prefix_entries_into(self.chars.name(category), out)?;
         for entry in out.iter_mut() {
             *entry = entry.with_length(length);
         }
@@ -96,6 +97,11 @@ impl Dictionary {
     /// The class and rules of `c`.
     pub(crate) fn char_info(&self, c: char) -> CharInfo {
         self.chars.info(c)
+    }
+
+    /// The name of `category` in `char.bin`.
+    pub(crate) fn char_name(&self, category: CharCategory) -> &str {
+        self.chars.name(category)
     }
 
     /// The class of `c`.

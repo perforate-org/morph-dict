@@ -120,6 +120,22 @@ impl<'t> Node<'t> {
     }
 }
 
+/// Whether any node starts at a position yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Found {
+    Nothing,
+    Entries,
+}
+
+impl Found {
+    const fn or(self, other: Self) -> Self {
+        match self {
+            Self::Nothing => other,
+            Self::Entries => Self::Entries,
+        }
+    }
+}
+
 /// The lattice of one line.
 #[derive(Debug)]
 pub(crate) struct Lattice<'t> {
@@ -131,6 +147,7 @@ pub(crate) struct Lattice<'t> {
 struct Scratch {
     lookup: Vec<DictEntry>,
     unknown: Vec<DictEntry>,
+    ends: Vec<usize>,
 }
 
 /// One build: the line, the dictionary and the lattice under construction.
@@ -219,49 +236,76 @@ impl<'t> Builder<'t, '_> {
                 self.push(node);
             }
         }
-        if scratch.lookup.is_empty() || self.dict.char_info(c).invokes() {
-            self.add_unknown(pos, c, &mut scratch.unknown)?;
+        let found = if scratch.lookup.is_empty() {
+            Found::Nothing
+        } else {
+            Found::Entries
+        };
+        if found == Found::Nothing || self.dict.char_info(c).invokes() {
+            self.add_unknown(pos, c, found, scratch)?;
         }
         Ok(())
     }
 
-    /// MeCab's unknown-word candidates at `pos`: the single character, the whole run of its
-    /// class when the class groups (bounded by `unk_max_group_bytes`), and the runs of 1 to
-    /// `length` characters.
-    fn add_unknown(&mut self, pos: usize, c: char, unk: &mut Vec<DictEntry>) -> Result<(), Error> {
+    /// MeCab's unknown-word candidates at `pos` (`Tokenizer::lookup`): the whole run of its class
+    /// when the class groups (bounded by `unk_max_group_bytes`), the runs of 1 to `length`
+    /// characters, and the single character only when nothing else starts at `pos`. A class
+    /// that groups with length 0 (numbers in ipadic and mecab-ko-dic) thus offers its run
+    /// alone, so a number is not split into digits.
+    fn add_unknown(
+        &mut self,
+        pos: usize,
+        c: char,
+        found: Found,
+        scratch: &mut Scratch,
+    ) -> Result<(), Error> {
+        let Scratch {
+            unknown: unk, ends, ..
+        } = scratch;
         let info = self.dict.char_info(c);
         let category = info.category();
         let first_end = pos.saturating_add(c.len_utf8());
-
-        self.dict.unknown_into(category, c.len_utf8(), unk)?;
-        if unk.is_empty() {
-            self.add_fallback(pos, first_end, category);
-        } else {
-            self.add_unknown_entries(pos, unk);
-        }
+        let mut found = found;
 
         if info.groups() {
-            // A run of one character repeats the candidates above, which the span check in
-            // `add_unknown_entries` drops.
             let run_end = self.run_end(first_end, category, pos);
             self.dict
                 .unknown_into(category, run_end.saturating_sub(pos), unk)?;
-            self.add_unknown_entries(pos, unk);
+            found = found.or(self.add_unknown_entries(pos, unk));
         }
 
-        let mut end = first_end;
-        for _ in 1..info.length() {
-            match self.text.get(end..).and_then(|rest| rest.chars().next()) {
-                Some(next) if self.dict.char_category(next) == category => {
-                    end = end.saturating_add(next.len_utf8());
-                    self.dict
-                        .unknown_into(category, end.saturating_sub(pos), unk)?;
-                    self.add_unknown_entries(pos, unk);
-                }
-                _ => break,
+        // The ends of the runs of 1 to `length` characters of the class.
+        ends.clear();
+        ends.extend(
+            core::iter::successors(Some(first_end), |&end| {
+                self.next_of(end, category)
+                    .map(|next| end.saturating_add(next.len_utf8()))
+            })
+            .take(usize::try_from(info.length()).unwrap_or(usize::MAX)),
+        );
+        for &end in ends.iter() {
+            self.dict
+                .unknown_into(category, end.saturating_sub(pos), unk)?;
+            found = found.or(self.add_unknown_entries(pos, unk));
+        }
+
+        if found == Found::Nothing {
+            self.dict.unknown_into(category, c.len_utf8(), unk)?;
+            if unk.is_empty() {
+                self.add_fallback(pos, first_end, category);
+            } else {
+                let _single = self.add_unknown_entries(pos, unk);
             }
         }
         Ok(())
+    }
+
+    /// The character at `at` when it is of `category`.
+    fn next_of(&self, at: usize, category: CharCategory) -> Option<char> {
+        self.text
+            .get(at..)
+            .and_then(|rest| rest.chars().next())
+            .filter(|&next| self.dict.char_category(next) == category)
     }
 
     /// The end of the run of `category` that starts at `pos` (its first character ends at
@@ -290,13 +334,14 @@ impl<'t> Builder<'t, '_> {
                 left_id: 0,
                 right_id: 0,
                 wcost: FALLBACK_UNKNOWN_COST,
-                feature: Feature::Inline(format!("未知語,{category:?}")),
+                feature: Feature::Inline(format!("未知語,{}", self.dict.char_name(category))),
             });
         }
     }
 
-    /// Adds each unknown entry whose span no node at `start` covers yet.
-    fn add_unknown_entries(&mut self, start: usize, entries: &[DictEntry]) {
+    /// Adds each unknown entry whose span no node at `start` covers yet; whether it added any.
+    fn add_unknown_entries(&mut self, start: usize, entries: &[DictEntry]) -> Found {
+        let mut found = Found::Nothing;
         for entry in entries {
             let Some(node) = Node::from_entry(self.text, start, entry, Feature::Empty) else {
                 continue;
@@ -307,7 +352,9 @@ impl<'t> Builder<'t, '_> {
             });
             if !taken {
                 self.push(node);
+                found = Found::Entries;
             }
         }
+        found
     }
 }

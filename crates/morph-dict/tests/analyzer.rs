@@ -44,6 +44,14 @@ fn lemma_column_placeholders_fall_back_to_the_surface() {
 }
 
 #[test]
+fn a_grouping_class_of_length_zero_offers_its_run_alone() {
+    // As MeCab's tokenizer: NUMERIC groups with length 0, so no single digit is a candidate
+    // even though two digits would cost less than one number.
+    assert_eq!(surfaces("1600"), ["1600"]);
+    assert_eq!(surfaces("ab12"), ["ab", "12"]);
+}
+
+#[test]
 fn korean_profile_emits_the_stem_of_an_inflected_entry() {
     let a = open(&fixture::images(), DictionaryProfile::korean_mecab_ko_dic()).unwrap();
     // 갔 is 가 + 았: the stem is the lemma, the ending 어요 and the copula 이 drop.
@@ -123,7 +131,7 @@ fn unknown_class_without_entries_falls_back() {
         .iter()
         .map(|m| (m.surface(), m.feature()))
         .collect();
-    assert_eq!(pairs, [("ぬ", "未知語,Default")]);
+    assert_eq!(pairs, [("ぬ", "未知語,DEFAULT")]);
 }
 
 #[expect(clippy::unwrap_used, reason = "the fixture analyzes every test input")]
