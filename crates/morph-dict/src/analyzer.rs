@@ -5,7 +5,7 @@ use crate::container::{self, ContainerEntry};
 use crate::dict::Dictionary;
 use crate::error::Error;
 use crate::image::ByteImage;
-use crate::lattice::Lattice;
+use crate::lattice::{self, Lattice};
 use crate::profile::{DictionaryProfile, Emission};
 use crate::viterbi::{self, Morpheme};
 use alloc::string::String;
@@ -72,13 +72,44 @@ impl Analyzer {
     /// [`Error::OutOfBounds`] when the dictionary cannot be read.
     pub fn morphemes(&self, text: &str) -> Result<Vec<Morpheme>, Error> {
         let mut out = Vec::new();
+        self.for_each_morpheme(text, &mut Workspace::new(), |surface, feature| {
+            out.push(Morpheme::new(String::from(surface), String::from(feature)));
+        })?;
+        Ok(out)
+    }
+
+    /// Calls `sink(surface, feature)` for each morpheme of each line's minimum-cost path, as
+    /// [`Self::morphemes`] lists them, building every lattice in `workspace`.
+    fn for_each_morpheme(
+        &self,
+        text: &str,
+        workspace: &mut Workspace,
+        mut sink: impl FnMut(&str, &str),
+    ) -> Result<(), Error> {
+        let Workspace {
+            lattice,
+            viterbi,
+            feature,
+        } = workspace;
         for line in text.lines().filter(|line| !line.trim().is_empty()) {
-            let lattice = Lattice::build(line, &self.dictionary, &self.profile)?;
-            if let Some(path) = viterbi::best_path(&lattice, &self.dictionary)? {
-                out.extend(path);
+            let lattice = Lattice::build(line, &self.dictionary, &self.profile, lattice)?;
+            let Some(path) = viterbi::best_path(&lattice, &self.dictionary, viterbi) else {
+                continue;
+            };
+            for node in path
+                .iter()
+                .filter_map(|&index| lattice.nodes().get(usize::try_from(index).ok()?))
+            {
+                viterbi::feature_into(node, &self.dictionary, feature)?;
+                // A feature that is not UTF-8 reads as empty.
+                sink(
+                    lattice.surface(node),
+                    core::str::from_utf8(feature).unwrap_or_default(),
+                );
             }
         }
-        Ok(out)
+        workspace.trim();
+        Ok(())
     }
 
     /// The index units of `text`: for each morpheme whose part of speech the profile keeps, the
@@ -92,33 +123,74 @@ impl Analyzer {
     ///
     /// As [`Self::morphemes`].
     pub fn analyze(&self, text: &str) -> Result<Vec<String>, Error> {
+        self.analyze_in(text, &mut Workspace::new())
+    }
+
+    /// [`Self::analyze`], building its lattices in `workspace`: a caller that analyzes many
+    /// short texts (one script run at a time) and keeps one workspace allocates nothing per
+    /// call but the units themselves.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::morphemes`].
+    pub fn analyze_in(&self, text: &str, workspace: &mut Workspace) -> Result<Vec<String>, Error> {
         let mut units = Vec::new();
-        for morpheme in self.morphemes(text)? {
-            self.push_units(morpheme, &mut units);
-        }
+        self.for_each_morpheme(text, workspace, |surface, feature| {
+            self.push_units(surface, feature, &mut units);
+        })?;
         Ok(units)
     }
 
-    fn push_units(&self, morpheme: Morpheme, units: &mut Vec<String>) {
-        if morpheme.surface().trim().is_empty() {
+    fn push_units(&self, surface: &str, feature: &str, units: &mut Vec<String>) {
+        if surface.trim().is_empty() {
             return;
         }
-        let category = morpheme.feature().split(',').next().unwrap_or("*");
+        let category = feature.split(',').next().unwrap_or("*");
         if self.profile.drops(category) {
             return;
         }
-        let lemma = self.profile.lemma(morpheme.feature());
+        let lemma = self.profile.lemma(feature);
         match (self.profile.emission(), lemma) {
             (Emission::Lemma, Some(lemma)) => units.push(String::from(lemma)),
             (Emission::LemmaAndSurface, Some(lemma)) => {
                 units.push(String::from(lemma));
-                if lemma != morpheme.surface() {
-                    units.push(morpheme.into_surface());
+                if lemma != surface {
+                    units.push(String::from(surface));
                 }
             }
             (Emission::Lemma | Emission::LemmaAndSurface, None) | (Emission::Surface, _) => {
-                units.push(morpheme.into_surface());
+                units.push(String::from(surface));
             }
         }
+    }
+}
+
+/// The buffers analysis builds its lattices in, kept between calls by [`Analyzer::analyze_in`].
+///
+/// Its contents between calls mean nothing; only its capacity is kept, and a line far longer
+/// than usual gives its memory back when the call ends.
+#[derive(Default)]
+pub struct Workspace {
+    lattice: lattice::Buffers,
+    viterbi: viterbi::Buffers,
+    feature: Vec<u8>,
+}
+
+impl Workspace {
+    /// An empty workspace; it grows to the texts it is used for.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn trim(&mut self) {
+        self.lattice.trim();
+        self.viterbi.trim();
+    }
+}
+
+impl fmt::Debug for Workspace {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Workspace").finish_non_exhaustive()
     }
 }

@@ -67,18 +67,39 @@ impl ConnectionMatrix {
         })
     }
 
-    /// The cost of connecting a node with right id `right` to one with left id `left`.
-    pub(crate) fn cost(&self, right: u16, left: u16) -> i16 {
-        let (rc, lc) = (usize::from(right), usize::from(left));
-        // `rc` ranges over the stride dimension (lsize), `lc` over rsize. The swapped bound was
-        // invisible for square ipadic (1316x1316); ko-dic (3822x2693) exposed it.
-        if rc >= self.lsize || lc >= self.rsize {
-            return UNCONNECTED;
-        }
-        self.lsize
-            .checked_mul(lc)
-            .and_then(|row| row.checked_add(rc))
-            .and_then(|index| self.costs.get(index))
+    /// The costs into left id `left`, from every right id: row `left` of `lsize` entries.
+    /// Right ids range over the stride dimension (lsize), left ids over rsize; the swapped bound
+    /// was invisible for square ipadic (1316x1316), ko-dic (3822x2693) exposed it.
+    pub(crate) fn row(&self, left: u16) -> ConnectionRow<'_> {
+        let start = self.lsize.checked_mul(usize::from(left));
+        let end = start.and_then(|start| start.checked_add(self.lsize));
+        let costs = match (start, end) {
+            (Some(start), Some(end)) if usize::from(left) < self.rsize => {
+                self.costs.get(start..end)
+            }
+            _ => None,
+        };
+        ConnectionRow(costs.unwrap_or_default())
+    }
+
+    /// The cost of connecting right id `right` to left id `left`; [`UNCONNECTED`] for an id
+    /// outside the matrix.
+    #[cfg(test)]
+    fn cost(&self, right: u16, left: u16) -> i16 {
+        self.row(left).cost(right)
+    }
+}
+
+/// One row of the matrix: the costs into one left id, indexed by right id. The Viterbi pass
+/// takes it once per node and reads it once per predecessor.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ConnectionRow<'m>(&'m [i16]);
+
+impl ConnectionRow<'_> {
+    /// The cost from right id `right`; [`UNCONNECTED`] for an id outside the matrix.
+    pub(crate) fn cost(self, right: u16) -> i16 {
+        self.0
+            .get(usize::from(right))
             .copied()
             .unwrap_or(UNCONNECTED)
     }
