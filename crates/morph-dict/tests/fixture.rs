@@ -213,7 +213,9 @@ fn char_bin(names: &[&str], rules: &[(u32, u32, u32)], members: &[(char, u32)]) 
 /// A small Japanese dictionary: 走った, 走る, the particle は, nouns whose lemma column is
 /// another word (ネコ → 猫), `*` (猫) or empty (犬), a costly ab and はa, an `ALPHA` unknown class
 /// (a–z, invoked and grouped) and a `SYMBOL` one (`!?#`, invoked, up to two characters, not
-/// grouped).
+/// grouped), a `NUMERIC` one (0–9, invoked, grouped, length 0, cheaper per digit than per run),
+/// and three mecab-ko-dic entries: the inflected 갔 (가 + 았), the ending 어요 and
+/// the copula 이.
 pub(crate) fn images() -> Vec<(&'static str, Vec<u8>)> {
     let mut system = vec![
         Entry {
@@ -272,6 +274,27 @@ pub(crate) fn images() -> Vec<(&'static str, Vec<u8>)> {
             wcost: 9000,
             feature: "名詞,一般,*,*,*,*,はa,ハエー,ハエー",
         },
+        Entry {
+            key: "갔",
+            left: 1,
+            right: 0,
+            wcost: 300,
+            feature: "VV+EP,*,T,갔,Inflect,VV,EP,가/VV/*+았/EP/*",
+        },
+        Entry {
+            key: "어요",
+            left: 0,
+            right: 0,
+            wcost: 100,
+            feature: "EF,*,F,어요,*,*,*,*",
+        },
+        Entry {
+            key: "이",
+            left: 0,
+            right: 0,
+            wcost: 100,
+            feature: "VCP,*,F,이,*,*,*,*",
+        },
     ];
     system.sort_by(|a, b| a.key.as_bytes().cmp(b.key.as_bytes()));
     let unknown = [
@@ -289,20 +312,33 @@ pub(crate) fn images() -> Vec<(&'static str, Vec<u8>)> {
             wcost: 5000,
             feature: "名詞,サ変接続,*,*,*,*,*,*,*",
         },
+        // Cheaper per digit than per number, so offering single digits would split numbers.
+        Entry {
+            key: "NUMERIC",
+            left: 1,
+            right: 0,
+            wcost: -5000,
+            feature: "名詞,数,*,*,*,*,*,*,*",
+        },
     ];
     let names = [
         "DEFAULT", "SPACE", "KANJI", "SYMBOL", "NUMERIC", "ALPHA", "HIRAGANA",
     ];
     let alpha = (5, INVOKE | GROUP, 4);
     let symbol = (3, INVOKE, 2);
+    let numeric = (4, INVOKE | GROUP, 0);
     let members: Vec<(char, u32)> = ('a'..='z')
         .map(|c| (c, 5))
         .chain("!?#".chars().map(|c| (c, 3)))
+        .chain(('0'..='9').map(|c| (c, 4)))
         .collect();
     vec![
         ("sys.dic", mecab_dic(0, &system)),
         ("unk.dic", mecab_dic(2, &unknown)),
         ("matrix.bin", matrix(3, 0)),
-        ("char.bin", char_bin(&names, &[alpha, symbol], &members)),
+        (
+            "char.bin",
+            char_bin(&names, &[alpha, symbol, numeric], &members),
+        ),
     ]
 }

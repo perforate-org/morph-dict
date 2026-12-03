@@ -43,6 +43,29 @@ fn lemma_column_placeholders_fall_back_to_the_surface() {
     assert_eq!(a.analyze("犬").unwrap(), ["犬"]);
 }
 
+#[test]
+fn a_grouping_class_of_length_zero_offers_its_run_alone() {
+    // As MeCab's tokenizer: NUMERIC groups with length 0, so no single digit is a candidate
+    // even though two digits would cost less than one number.
+    assert_eq!(surfaces("1600"), ["1600"]);
+    assert_eq!(surfaces("ab12"), ["ab", "12"]);
+}
+
+#[test]
+fn korean_profile_emits_the_stem_of_an_inflected_entry() {
+    let a = open(&fixture::images(), DictionaryProfile::korean_mecab_ko_dic()).unwrap();
+    // 갔 is 가 + 았: the stem is the lemma, the ending 어요 and the copula 이 drop.
+    assert_eq!(a.analyze("갔어요").unwrap(), ["가"]);
+    assert_eq!(a.analyze("이").unwrap(), Vec::<String>::new());
+    // The surface is still there for a profile that asks for it.
+    let both = open(
+        &fixture::images(),
+        DictionaryProfile::korean_mecab_ko_dic().with_emission(Emission::LemmaAndSurface),
+    )
+    .unwrap();
+    assert_eq!(both.analyze("갔어요").unwrap(), ["가", "갔"]);
+}
+
 #[expect(clippy::expect_used, reason = "every test needs the fixture to open")]
 fn emitting(emission: Emission) -> Analyzer {
     open(
@@ -108,7 +131,7 @@ fn unknown_class_without_entries_falls_back() {
         .iter()
         .map(|m| (m.surface(), m.feature()))
         .collect();
-    assert_eq!(pairs, [("ぬ", "未知語,Default")]);
+    assert_eq!(pairs, [("ぬ", "未知語,DEFAULT")]);
 }
 
 #[expect(clippy::unwrap_used, reason = "the fixture analyzes every test input")]
@@ -151,7 +174,7 @@ fn long_runs_cost_the_group_cap_per_position() {
 
 #[test]
 fn unterminated_last_feature_reads_to_the_end() {
-    // 走る's feature is the last string; drop its NUL.
+    // 이's feature is the last string (entries sort by key bytes, Hangul last); drop its NUL.
     let mut images = fixture::images();
     if let Some(last) = images
         .iter_mut()
@@ -161,15 +184,12 @@ fn unterminated_last_feature_reads_to_the_end() {
         *last = b'!';
     }
     let a = open(&images, DictionaryProfile::japanese_ipadic()).unwrap();
-    let morphemes = a.morphemes("走る").unwrap();
+    let morphemes = a.morphemes("이").unwrap();
     let features: Vec<&str> = morphemes
         .iter()
         .map(morph_dict::Morpheme::feature)
         .collect();
-    assert_eq!(
-        features,
-        ["動詞,自立,*,*,五段・ラ行,基本形,走る,ハシル,ハシル!"]
-    );
+    assert_eq!(features, ["VCP,*,F,이,*,*,*,*!"]);
 }
 
 #[test]

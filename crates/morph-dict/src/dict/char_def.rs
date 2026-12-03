@@ -6,6 +6,7 @@
 
 use crate::error::{DictionaryError, Error, ImageKind};
 use crate::image::{ByteImage, read_u32, read_vec};
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
 
@@ -15,57 +16,12 @@ const TABLE_SIZE: u32 = 0xFFFF;
 /// Bytes per class name.
 const NAME_SIZE: u64 = 32;
 
-/// The character classes of the ipadic `char.def`, by their id there.
+/// A character class: its id in `char.def`, the index of its name in `char.bin`.
+///
+/// The ids are the dictionary's own. ipadic numbers `KATAKANA` 7, mecab-ko-dic numbers `HANGUL`
+/// 7, so a class means nothing apart from the [`CharDef`] it was read from, which names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub(crate) enum CharCategory {
-    #[default]
-    Default,
-    Space,
-    Kanji,
-    Symbol,
-    Numeric,
-    Alpha,
-    Hiragana,
-    Katakana,
-    Kanjinumeric,
-    Greek,
-    Cyrillic,
-}
-
-impl CharCategory {
-    const fn from_id(id: u32) -> Self {
-        match id {
-            1 => Self::Space,
-            2 => Self::Kanji,
-            3 => Self::Symbol,
-            4 => Self::Numeric,
-            5 => Self::Alpha,
-            6 => Self::Hiragana,
-            7 => Self::Katakana,
-            8 => Self::Kanjinumeric,
-            9 => Self::Greek,
-            10 => Self::Cyrillic,
-            _ => Self::Default,
-        }
-    }
-
-    /// The class's name, which is also its key in `unk.dic`.
-    pub(crate) const fn name(self) -> &'static str {
-        match self {
-            Self::Default => "DEFAULT",
-            Self::Space => "SPACE",
-            Self::Kanji => "KANJI",
-            Self::Symbol => "SYMBOL",
-            Self::Numeric => "NUMERIC",
-            Self::Alpha => "ALPHA",
-            Self::Hiragana => "HIRAGANA",
-            Self::Katakana => "KATAKANA",
-            Self::Kanjinumeric => "KANJINUMERIC",
-            Self::Greek => "GREEK",
-            Self::Cyrillic => "CYRILLIC",
-        }
-    }
-}
+pub(crate) struct CharCategory(u8);
 
 /// One code point's class and unknown-word rules, packed as
 /// `type 18 | default_type 8 | length 4 | group 1 | invoke 1` (low bits first).
@@ -75,7 +31,7 @@ pub(crate) struct CharInfo(u32);
 impl CharInfo {
     /// The class unknown words of this character take.
     pub(crate) const fn category(self) -> CharCategory {
-        CharCategory::from_id((self.0 >> 18) & 0xFF)
+        CharCategory(((self.0 >> 18) & 0xFF).to_le_bytes()[0])
     }
 
     /// How many characters of the class an unknown word may span, one at a time.
@@ -95,6 +51,8 @@ impl CharInfo {
 }
 
 pub(crate) struct CharDef {
+    /// Each class's name, by id: its key in `unk.dic`.
+    names: Vec<String>,
     table: Vec<u32>,
 }
 
@@ -126,6 +84,14 @@ impl CharDef {
                 found: len,
             }));
         }
+        let names_len = usize::try_from(names_end.saturating_sub(4))
+            .map_err(|_| fault(DictionaryError::Overflow))?;
+        let names = read_vec(image, 4, names_len)?
+            .as_chunks::<32>()
+            .0
+            .iter()
+            .map(class_name)
+            .collect();
         let table_len =
             usize::try_from(table_bytes).map_err(|_| fault(DictionaryError::Overflow))?;
         let bytes = read_vec(image, names_end, table_len)?;
@@ -135,7 +101,15 @@ impl CharDef {
             .iter()
             .map(|word| u32::from_le_bytes(*word))
             .collect();
-        Ok(Self { table })
+        Ok(Self { names, table })
+    }
+
+    /// The name of `category`, its key in `unk.dic`; empty for an id past the names, which no
+    /// key matches.
+    pub(crate) fn name(&self, category: CharCategory) -> &str {
+        self.names
+            .get(usize::from(category.0))
+            .map_or("", String::as_str)
     }
 
     /// The class and rules of `c`.
@@ -156,6 +130,16 @@ impl CharDef {
     }
 }
 
+/// A class name: the bytes before the first NUL, or nothing when they are not UTF-8 (such a
+/// class finds no `unk.dic` entry and takes the fallback unknown node).
+fn class_name(bytes: &[u8; 32]) -> String {
+    let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+    bytes
+        .get(..end)
+        .and_then(|name| core::str::from_utf8(name).ok())
+        .map_or_else(String::new, String::from)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -164,37 +148,42 @@ mod tests {
     #[test]
     fn packed_fields_decode() {
         let info = CharInfo((1 << 31) | (1 << 30) | (4 << 26) | (5 << 18) | 0b101);
-        assert_eq!(info.category(), CharCategory::Alpha);
+        assert_eq!(info.category(), CharCategory(5));
         assert_eq!(info.length(), 4);
         assert!(info.groups());
         assert!(info.invokes());
-        assert_eq!(CharInfo(11 << 18).category(), CharCategory::Default);
+        assert_eq!(CharInfo(11 << 18).category(), CharCategory(11));
         let plain = CharInfo((1 << 31) | (5 << 18) | 1);
         assert!(!plain.groups());
     }
 
+    /// A `char.bin` with `names` and every code point in class `class` of them.
+    fn char_bin(names: &[&[u8]], class: u32) -> HeapImage {
+        let mut bytes = u32::try_from(names.len()).unwrap().to_le_bytes().to_vec();
+        for name in names {
+            let mut field = [0_u8; 32];
+            field[..name.len()].copy_from_slice(name);
+            bytes.extend_from_slice(&field);
+        }
+        for _ in 0..TABLE_SIZE {
+            bytes.extend_from_slice(&(class << 18).to_le_bytes());
+        }
+        HeapImage::from_vec(bytes)
+    }
+
     #[test]
-    fn class_ids_follow_ipadic() {
-        let names: Vec<&str> = (0..=11)
-            .map(|id| CharCategory::from_id(id).name())
-            .collect();
-        assert_eq!(
-            names,
-            [
-                "DEFAULT",
-                "SPACE",
-                "KANJI",
-                "SYMBOL",
-                "NUMERIC",
-                "ALPHA",
-                "HIRAGANA",
-                "KATAKANA",
-                "KANJINUMERIC",
-                "GREEK",
-                "CYRILLIC",
-                "DEFAULT",
-            ]
-        );
+    fn classes_are_named_by_the_dictionary() {
+        // mecab-ko-dic's class 7 is HANGUL where ipadic's is KATAKANA.
+        let names: [&[u8]; 8] = [
+            b"DEFAULT", b"SPACE", b"HANJA", b"KANJI", b"SYMBOL", b"NUMERIC", b"ALPHA", b"HANGUL",
+        ];
+        let chars = CharDef::read(&char_bin(&names, 7)).unwrap();
+        assert_eq!(chars.name(chars.category('한')), "HANGUL");
+        // An id past the names, and a name that is not UTF-8, match no `unk.dic` key.
+        let past = CharDef::read(&char_bin(&names, 9)).unwrap();
+        assert_eq!(past.name(past.category('a')), "");
+        let broken = CharDef::read(&char_bin(&[b"DEFAULT", b"\xFF"], 1)).unwrap();
+        assert_eq!(broken.name(broken.category('a')), "");
     }
 
     #[test]

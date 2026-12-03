@@ -82,7 +82,8 @@ impl Analyzer {
     }
 
     /// The index units of `text`: for each morpheme whose part of speech the profile keeps, the
-    /// forms its [`Emission`] names, in input order. A lemma column holding `*` or nothing falls
+    /// forms its [`Emission`] names, in input order. The lemma is the profile's (the first
+    /// morpheme of a decomposed entry, else the lemma column); one holding `*` or nothing falls
     /// back to the surface. Whitespace-only surfaces are skipped, which makes
     /// [`Emission::Lemma`] and [`Emission::Surface`] analysis idempotent over its own space-joined
     /// output.
@@ -102,17 +103,11 @@ impl Analyzer {
         if morpheme.surface().trim().is_empty() {
             return;
         }
-        let mut columns = morpheme.feature().split(',');
-        let category = columns.next().unwrap_or("*");
+        let category = morpheme.feature().split(',').next().unwrap_or("*");
         if self.profile.drops(category) {
             return;
         }
-        let lemma = self
-            .profile
-            .lemma_column()
-            .and_then(|column| column.checked_sub(1))
-            .and_then(|skip| columns.nth(skip))
-            .filter(|lemma| *lemma != "*" && !lemma.is_empty());
+        let lemma = self.profile.lemma(morpheme.feature());
         match (self.profile.emission(), lemma) {
             (Emission::Lemma, Some(lemma)) => units.push(String::from(lemma)),
             (Emission::LemmaAndSurface, Some(lemma)) => {

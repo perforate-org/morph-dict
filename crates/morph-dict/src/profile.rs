@@ -20,6 +20,7 @@ const MAX_LOOKUP_BYTES: usize = 64;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DictionaryProfile {
     lemma_column: Option<usize>,
+    decomposition: Option<Decomposition>,
     emission: Emission,
     drop_categories: Vec<String>,
     drop_prefixes: Vec<String>,
@@ -35,6 +36,7 @@ impl DictionaryProfile {
     pub fn japanese_ipadic() -> Self {
         Self {
             lemma_column: Some(6),
+            decomposition: None,
             emission: Emission::Lemma,
             drop_categories: owned(&["助詞", "助動詞", "記号", "接頭辞", "接尾辞", "フィラー"]),
             drop_prefixes: Vec::new(),
@@ -45,20 +47,29 @@ impl DictionaryProfile {
     }
 
     /// Korean mecab-ko-dic: the layout is
-    /// `POS,semantic,jongseong,lemma,Compound/Inflect,POS2,POS3,analysis`, so column 3 is the lemma
-    /// (verbs are stored as stems). Compound tags such as `VV+EC` make exact matching unusable, so
-    /// drops match the first `+`-separated subtag by prefix: particles (J), endings (E), suffixes
-    /// (XSN, XSV, XSA), punctuation and symbols (SF, SE, SC, SSC, SSO, SP, SY, SW) and unanalyzed
-    /// tokens (UNA, NA). Foreign words and hanja (SL, SH) carry content and are kept.
+    /// `POS,semantic,jongseong,reading,type,first POS,last POS,analysis`. Column 3 is the
+    /// written form; an entry that spans several morphemes (type `Inflect`, or a tag such as
+    /// `VV+EP`) spells its morphemes out in column 7 (`가/VV/*+았/EP/*` for `갔`), and its lemma
+    /// is the first of them (`가`), so 갔다 and 가서 share a term.
+    ///
+    /// Compound tags make exact matching unusable, so drops match the first `+`-separated subtag
+    /// by prefix: particles (J), endings (E), suffixes (XSN, XSV, XSA), the copula (VCP),
+    /// punctuation and symbols (SF, SE, SC, SSC, SSO, SP, SY, SW) and unanalyzed tokens (UNA,
+    /// NA). Foreign words and hanja (SL, SH) carry content and are kept.
     #[must_use]
     pub fn korean_mecab_ko_dic() -> Self {
         Self {
             lemma_column: Some(3),
+            decomposition: Some(Decomposition {
+                type_column: 4,
+                inflected: String::from("Inflect"),
+                analysis_column: 7,
+            }),
             emission: Emission::Lemma,
             drop_categories: Vec::new(),
             drop_prefixes: owned(&[
-                "J", "E", "XSN", "XSV", "XSA", "SF", "SE", "SC", "SSC", "SSO", "SP", "SY", "SW",
-                "UNA", "NA",
+                "J", "E", "XSN", "XSV", "XSA", "VCP", "SF", "SE", "SC", "SSC", "SSO", "SP", "SY",
+                "SW", "UNA", "NA",
             ]),
             max_lookup_bytes: MAX_LOOKUP_BYTES,
             unk_max_group_bytes: MAX_LOOKUP_BYTES,
@@ -90,6 +101,18 @@ impl DictionaryProfile {
     #[must_use]
     pub const fn lemma_column(&self) -> Option<usize> {
         self.lemma_column
+    }
+
+    /// The lemma of a morpheme with feature string `feature`: the first morpheme of its analysis
+    /// when the dictionary decomposes the entry, else the lemma column; `None` when that holds
+    /// `*` or nothing, or the profile has no lemma column.
+    pub(crate) fn lemma<'f>(&self, feature: &'f str) -> Option<&'f str> {
+        let column = |index: usize| feature.split(',').nth(index);
+        self.decomposition
+            .as_ref()
+            .and_then(|decomposition| decomposition.first_morpheme(feature))
+            .or_else(|| self.lemma_column.and_then(column))
+            .filter(|lemma| *lemma != "*" && !lemma.is_empty())
     }
 
     /// The common-prefix search bound: the trie walk consumes at most this many bytes of the
@@ -124,6 +147,41 @@ impl DictionaryProfile {
         self.drop_prefixes
             .iter()
             .any(|p| subtag.starts_with(p.as_str()))
+    }
+}
+
+/// Where a dictionary spells out an entry that spans several morphemes.
+///
+/// mecab-ko-dic stores contracted and inflected forms as single entries (`갔` for `가` + `았`)
+/// whose analysis column lists the morphemes as `form/POS/semantic`, joined by `+`. The lemma
+/// of such an entry is its first morpheme's form: the stem of a verb, the noun before a
+/// particle.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Decomposition {
+    /// The column naming the entry's type.
+    type_column: usize,
+    /// The type of an inflected entry.
+    inflected: String,
+    /// The column holding the morphemes.
+    analysis_column: usize,
+}
+
+impl Decomposition {
+    /// The first morpheme's form when the entry is inflected or its part of speech joins several
+    /// tags with `+`; `None` otherwise, and when the analysis column is missing or empty.
+    fn first_morpheme<'f>(&self, feature: &'f str) -> Option<&'f str> {
+        let column = |index: usize| feature.split(',').nth(index);
+        let several = column(0).is_some_and(|category| category.contains('+'));
+        let inflected = column(self.type_column) == Some(self.inflected.as_str());
+        if !(several || inflected) {
+            return None;
+        }
+        column(self.analysis_column)?
+            .split('+')
+            .next()?
+            .split('/')
+            .next()
+            .filter(|form| !form.is_empty())
     }
 }
 
@@ -171,5 +229,61 @@ mod tests {
         assert!(!profile.drops("NNG"));
         assert!(!profile.drops("VV+EC"));
         assert!(!profile.drops("SL"));
+        assert!(profile.drops("VCP+EC"));
+        assert!(!profile.drops("VCN"));
+    }
+
+    #[test]
+    fn ko_dic_lemma_is_the_first_morpheme_of_a_decomposed_entry() {
+        let profile = DictionaryProfile::korean_mecab_ko_dic();
+        assert_eq!(
+            profile.lemma("VV+EP,*,T,갔,Inflect,VV,EP,가/VV/*+았/EP/*"),
+            Some("가")
+        );
+        assert_eq!(
+            profile.lemma("VA+ETM,*,T,아름다운,Inflect,VA,ETM,아름답/VA/*+ᆫ/ETM/*"),
+            Some("아름답")
+        );
+        // A single-tag inflected entry: the canonical form.
+        assert_eq!(
+            profile.lemma("NNB,*,F,거,Inflect,NNB,NNB,것/NNB/*"),
+            Some("것")
+        );
+        // A multi-tag pre-analysis: the first morpheme.
+        assert_eq!(
+            profile.lemma(
+                "NNG+VCP+EC,*,F,고양이로소이다,Preanalysis,NNG,EC,고양이/NNG/*+/VCP/*+로소이다/EC/*"
+            ),
+            Some("고양이")
+        );
+        // A compound or a single-tag pre-analysis stays whole.
+        assert_eq!(
+            profile.lemma("NNP,지명,T,대한민국,Compound,*,*,대한/NNG/*+민국/NNG/*"),
+            Some("대한민국")
+        );
+        assert_eq!(
+            profile
+                .lemma("NNP,*,T,월드와이드웹,Preanalysis,NNG,NNG,월드/NNG/*+와이드/NNG/*+웹/NNG/*"),
+            Some("월드와이드웹")
+        );
+        assert_eq!(profile.lemma("NNG,*,F,학교,*,*,*,*"), Some("학교"));
+        // An empty analysis falls back to the reading; a placeholder reading to the surface.
+        assert_eq!(profile.lemma("VV+EP,*,T,갔,Inflect,VV,EP,"), Some("갔"));
+        assert_eq!(profile.lemma("SL,*,*,*,*,*,*,*"), None);
+    }
+
+    #[test]
+    fn ipadic_lemma_is_column_six() {
+        let profile = DictionaryProfile::japanese_ipadic();
+        assert_eq!(
+            profile.lemma("動詞,自立,*,*,五段・ラ行,連用タ接続,走る,ハシッ,ハシッ"),
+            Some("走る")
+        );
+        assert_eq!(profile.lemma("名詞,一般,*,*,*,*,*,ネコ,ネコ"), None);
+        // A `+` in an ipadic category decomposes nothing: ipadic has no decomposition.
+        assert_eq!(
+            profile.lemma("名詞+X,一般,*,*,*,*,猫,ネコ,ネコ"),
+            Some("猫")
+        );
     }
 }
