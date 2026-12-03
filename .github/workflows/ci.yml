@@ -37,6 +37,11 @@ jobs:
       # The real mecab-ipadic for the smoke test.
       - name: Fetch ipadic
         run: just ipadic | tail -n 1 | sed 's/^export //' >> "$GITHUB_ENV"
+      # The Thai dictionary is built from its word lists; MeCab's compiler comes from apt.
+      - name: Build the Thai dictionary
+        run: |
+          sudo apt-get install -y --no-install-recommends mecab-utils
+          just thai | tail -n 1 | sed 's/^export //' >> "$GITHUB_ENV"
       - run: just gate
       # The crate is `no_std` + `alloc`: it builds for a target without std.
       - run: rustup target add thumbv7em-none-eabihf && cargo build -p morph-dict --target thumbv7em-none-eabihf

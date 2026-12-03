@@ -77,6 +77,28 @@ impl DictionaryProfile {
         }
     }
 
+    /// Thai, over the dictionary `just thai` builds (`dicts/thai`): the `PyThaiNLP` word list
+    /// and the Thai National Corpus frequencies as one part of speech, costed as a unigram
+    /// language model. Thai does not inflect, so every kept morpheme is its own surface. The
+    /// feature is the class alone, `WORD` or `SYMBOL`; the signs ฯ, ๆ, ฿, ๏, ๚ and ๛ are
+    /// `SYMBOL` entries and are dropped.
+    ///
+    /// A Thai character takes three bytes, so the 64-byte trie walk spans 21 characters, more
+    /// than any entry the build keeps.
+    #[must_use]
+    pub fn thai() -> Self {
+        Self {
+            lemma_column: None,
+            decomposition: None,
+            emission: Emission::Lemma,
+            drop_categories: owned(&["SYMBOL"]),
+            drop_prefixes: Vec::new(),
+            max_lookup_bytes: MAX_LOOKUP_BYTES,
+            unk_max_group_bytes: MAX_LOOKUP_BYTES,
+            max_line_bytes: MAX_LINE_BYTES,
+        }
+    }
+
     /// The same profile with another line bound.
     #[must_use]
     pub const fn with_max_line_bytes(mut self, max_line_bytes: usize) -> Self {
@@ -270,6 +292,15 @@ mod tests {
         // An empty analysis falls back to the reading; a placeholder reading to the surface.
         assert_eq!(profile.lemma("VV+EP,*,T,갔,Inflect,VV,EP,"), Some("갔"));
         assert_eq!(profile.lemma("SL,*,*,*,*,*,*,*"), None);
+    }
+
+    #[test]
+    fn thai_keeps_surfaces_and_drops_symbols() {
+        let profile = DictionaryProfile::thai();
+        assert!(profile.drops("SYMBOL"));
+        assert!(!profile.drops("WORD"));
+        assert!(!profile.drops(""));
+        assert_eq!(profile.lemma("WORD"), None);
     }
 
     #[test]

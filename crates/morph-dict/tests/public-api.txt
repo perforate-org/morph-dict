@@ -108,6 +108,7 @@ pub fn morph_dict::DictionaryProfile::korean_mecab_ko_dic() -> Self
 pub const fn morph_dict::DictionaryProfile::lemma_column(&self) -> core::option::Option<usize>
 pub const fn morph_dict::DictionaryProfile::max_line_bytes(&self) -> usize
 pub const fn morph_dict::DictionaryProfile::max_lookup_bytes(&self) -> usize
+pub fn morph_dict::DictionaryProfile::thai() -> Self
 pub const fn morph_dict::DictionaryProfile::unk_max_group_bytes(&self) -> usize
 pub const fn morph_dict::DictionaryProfile::with_emission(self, morph_dict::Emission) -> Self
 pub const fn morph_dict::DictionaryProfile::with_max_line_bytes(self, usize) -> Self
