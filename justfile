@@ -21,7 +21,8 @@ deslop:
     deslop-please {{crate}} --all-features
 
 # Includes the public API snapshot (`tests/public_api.rs`) and, when `MORPH_DICT_IPADIC` names a
-# compiled ipadic directory, the real-dictionary smoke test (`just ipadic` fetches one).
+# compiled ipadic directory, the real-dictionary smoke test (`just ipadic` fetches one), and with
+# `MORPH_DICT_THAI` the Thai one (`just thai` builds it).
 test:
     cargo test -p {{crate}} --all-features
 
@@ -58,6 +59,33 @@ ipadic:
     curl -fsSL https://files.pythonhosted.org/packages/source/i/ipadic/ipadic-1.0.0.tar.gz \
         | tar xz -C "$dir" --strip-components=3 ipadic-1.0.0/ipadic/dicdir
     echo "export MORPH_DICT_IPADIC=$PWD/$dir"
+
+# Builds the Thai dictionary (`dicts/thai/build.py`) into `crates/morph-dict/tests/dict-thai` from
+# PyThaiNLP 5.4.0's word list and Thai National Corpus frequencies (CC0), checked against their
+# SHA-256, and prints the `MORPH_DICT_THAI` export. Needs python3 and MeCab's `mecab-dict-index`
+# (Debian/Ubuntu `mecab-utils`, Homebrew `mecab`); `MECAB_DICT_INDEX` names it when it is
+# elsewhere.
+thai:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    dir=crates/morph-dict/tests/dict-thai
+    corpus=https://raw.githubusercontent.com/PyThaiNLP/pythainlp/v5.4.0/pythainlp/corpus
+    mkdir -p "$dir/data"
+    curl -fsSL -o "$dir/data/words_th.txt" "$corpus/words_th.txt"
+    curl -fsSL -o "$dir/data/tnc_freq.txt" "$corpus/tnc_freq.txt"
+    (cd "$dir/data" && sha256sum -c --quiet) <<'SUMS'
+    35f65d43ea83b5b981134d5edc3b9afcb64b4ba96146900fc4d312f2940c3265  words_th.txt
+    554984d62e8735e2705bb30b06096d5710d0c9011e340ab717134e10d6dd0dda  tnc_freq.txt
+    SUMS
+    python3 dicts/thai/build.py "$dir/data/words_th.txt" "$dir/data/tnc_freq.txt" "$dir/src"
+    index=${MECAB_DICT_INDEX:-}
+    for candidate in "$(command -v mecab-dict-index || true)" /usr/lib/mecab/mecab-dict-index \
+        /usr/libexec/mecab/mecab-dict-index "$(brew --prefix 2>/dev/null || true)/libexec/mecab/mecab-dict-index"; do
+        if [ -z "$index" ] && [ -x "$candidate" ]; then index=$candidate; fi
+    done
+    [ -n "$index" ] || { echo "mecab-dict-index not found; set MECAB_DICT_INDEX" >&2; exit 1; }
+    "$index" -d "$dir/src" -o "$dir" -f UTF-8 -t UTF-8 > /dev/null
+    echo "export MORPH_DICT_THAI=$PWD/$dir"
 
 # Use the repository's git hooks (`.githooks`): format and lints before a commit, the gate before a
 # push. Once per clone.

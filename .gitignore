@@ -7,6 +7,7 @@ Cargo.lock
 
 # Real dictionaries for the parity tests (see README): fetched, never committed.
 crates/morph-dict/tests/dict/
+crates/morph-dict/tests/dict-thai/
 
 # cargo-mutants output
 mutants.out*/

@@ -4,12 +4,9 @@
 //! `matrix.bin` and `char.bin` (for example the `dicdir` of `PyPI`'s `ipadic` 1.0.0); without it
 //! the test passes vacuously. CI fetches the dictionary and sets the variable.
 
-use morph_dict::{
-    Analyzer, ByteImage, DictionaryProfile, Emission, HeapImage, container, normalize,
-};
-extern crate alloc;
+mod real;
 
-use alloc::sync::Arc;
+use morph_dict::{Analyzer, DictionaryProfile, Emission, normalize};
 
 /// The analyzer over the dictionary `MORPH_DICT_IPADIC` names, or `None` when it is unset.
 fn ipadic() -> Option<Analyzer> {
@@ -17,27 +14,10 @@ fn ipadic() -> Option<Analyzer> {
 }
 
 /// As [`ipadic`], emitting `emission`'s forms.
-#[expect(
-    clippy::unwrap_used,
-    reason = "a named dictionary that fails to open fails the test"
-)]
 fn ipadic_emitting(emission: Emission) -> Option<Analyzer> {
-    let Ok(dir) = std::env::var("MORPH_DICT_IPADIC") else {
-        eprintln!("MORPH_DICT_IPADIC unset: skipped");
-        return None;
-    };
-    let images: Vec<(&str, Vec<u8>)> = ["sys.dic", "unk.dic", "matrix.bin", "char.bin"]
-        .into_iter()
-        .map(|name| (name, std::fs::read(format!("{dir}/{name}")).unwrap()))
-        .collect();
-    let image: Arc<dyn ByteImage> =
-        Arc::new(HeapImage::from_vec(container::build(&images).unwrap()));
-    Some(
-        Analyzer::open(
-            &image,
-            DictionaryProfile::japanese_ipadic().with_emission(emission),
-        )
-        .unwrap(),
+    real::open(
+        "MORPH_DICT_IPADIC",
+        DictionaryProfile::japanese_ipadic().with_emission(emission),
     )
 }
 

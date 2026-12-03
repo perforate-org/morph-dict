@@ -32,3 +32,6 @@ name = "ipadic"
 
 [[test]]
 name = "public_api"
+
+[[test]]
+name = "thai"

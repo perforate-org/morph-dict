@@ -14,7 +14,7 @@ keeps two promises:
    `Error`, and so is a line longer than the profile allows; analysis stays linear in the line.
 
 What varies by language is the feature layout and the parts of speech an index drops;
-`DictionaryProfile` carries that (`japanese_ipadic`, `korean_mecab_ko_dic`). `normalize` holds the
+`DictionaryProfile` carries that (`japanese_ipadic`, `korean_mecab_ko_dic`, `thai`). `normalize` holds the
 text folding that index and query share. The crate is `no_std` + `alloc`.
 
 ## Use
@@ -60,12 +60,21 @@ by morpheme.
 `just gate` runs fmt, clippy, tests, docs, deslop-please and qlty; `just kani` the proofs and
 `just mutants` mutation testing. `just ipadic` fetches the compiled mecab-ipadic and prints the
 `MORPH_DICT_IPADIC` export the real-dictionary tests read; without it they pass vacuously.
+`just thai` builds the Thai dictionary (below) and prints the `MORPH_DICT_THAI` export.
+
+## Thai dictionary
+
+No MeCab dictionary for Thai is published, so `dicts/thai/build.py` writes one: PyThaiNLP's word
+list and the Thai National Corpus word frequencies (both CC0, pinned to PyThaiNLP 5.4.0 by
+SHA-256), costed as a unigram language model, which `mecab-dict-index` compiles. The build is
+deterministic; `DictionaryProfile::thai` reads it.
 
 ## Origin and license
 
 The engine derives from [MeCrab](https://github.com/cool-japan/mecrab) (MIT OR Apache-2.0); see
 `crates/morph-dict/LICENSE-MECRAB`. Compiled mecab-ipadic dictionaries carry the acknowledgment
-in `crates/morph-dict/LICENSE-IPADIC`.
+in `crates/morph-dict/LICENSE-IPADIC`. The Thai dictionary's sources, PyThaiNLP's `words_th.txt`
+and `tnc_freq.txt`, are dedicated to the public domain under CC0 1.0.
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT)
 at your option.
