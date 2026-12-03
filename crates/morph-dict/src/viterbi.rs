@@ -6,131 +6,235 @@
 
 use crate::dict::Dictionary;
 use crate::error::Error;
-use crate::lattice::{Feature, Lattice, Node};
+use crate::lattice::{self, Feature, Lattice, Node};
 use alloc::string::String;
-use alloc::vec;
 use alloc::vec::Vec;
 
+/// The capacities [`Buffers::trim`] keeps, as for the lattice's nodes.
+const RETAINED_NODES: usize = 1 << 16;
+
 /// The cheapest way found to reach one node.
-#[derive(Clone, Copy)]
-struct Reached<'l, 't> {
-    node: &'l Node<'t>,
+#[derive(Clone, Copy, Debug)]
+struct Reached {
     cost: i64,
-    /// The predecessor: its slot and its index there.
-    prev: Option<(usize, usize)>,
+    /// The predecessor's index; `None` for BOS.
+    prev: Option<u32>,
 }
 
-/// The minimum-cost path through `lattice`, BOS and EOS excluded, or `None` when no path
-/// reaches EOS.
+/// A reached node ending where the next nodes start.
+#[derive(Clone, Copy, Debug)]
+struct Predecessor {
+    right_id: u16,
+    cost: i64,
+    index: u32,
+}
+
+/// The storage of the passes, kept between lines and calls.
+#[derive(Debug, Default)]
+pub(crate) struct Buffers {
+    /// The cheapest way to reach each node, by node index; `None` for a node nothing reaches.
+    reached: Vec<Option<Reached>>,
+    predecessors: Predecessors,
+    path: Vec<u32>,
+}
+
+/// The predecessors of the nodes starting at one offset: for each right id among the reached
+/// nodes ending there, the one that reaches it cheapest.
 ///
-/// # Errors
-///
-/// [`Error::OutOfBounds`] when a feature string cannot be read.
-pub(crate) fn best_path(
-    lattice: &Lattice<'_>,
+/// Predecessors with the same right id pay the same connection cost into any node, so only the
+/// cheapest of them can win (the first built, among equals): keeping one per right id gives the
+/// same path with fewer edges to try (a quarter fewer for mecab-ko-dic, half for Thai).
+#[derive(Debug, Default)]
+struct Predecessors {
+    list: Vec<Predecessor>,
+    /// For each right id, its entry's position in `list`; stale unless that entry holds the
+    /// right id, so the table is never cleared, only grown.
+    slot_of_right: Vec<u32>,
+}
+
+impl Predecessors {
+    /// Gathers the reached nodes ending at `end`.
+    fn gather(&mut self, lattice: &Lattice<'_, '_>, reached: &[Option<Reached>], end: usize) {
+        self.list.clear();
+        // The list runs from the last built node back: a later visit is an earlier node, which
+        // wins a tie.
+        for (index, node) in lattice.ending_at(end) {
+            let Some(cost) = reached_at(reached, index).map(|r| r.cost) else {
+                continue;
+            };
+            self.offer(Predecessor {
+                right_id: node.right_id(),
+                cost,
+                index,
+            });
+        }
+    }
+
+    /// Keeps `candidate` unless an entry for its right id is cheaper; it wins a tie.
+    fn offer(&mut self, candidate: Predecessor) {
+        let right = usize::from(candidate.right_id);
+        if right >= self.slot_of_right.len() {
+            self.slot_of_right.resize(right.saturating_add(1), u32::MAX);
+        }
+        let Some(slot) = self.slot_of_right.get_mut(right) else {
+            return;
+        };
+        let held = usize::try_from(*slot)
+            .ok()
+            .and_then(|at| self.list.get_mut(at))
+            .filter(|held| held.right_id == candidate.right_id);
+        if let Some(held) = held {
+            if candidate.cost <= held.cost {
+                *held = candidate;
+            }
+        } else if let Ok(at) = u32::try_from(self.list.len()) {
+            *slot = at;
+            self.list.push(candidate);
+        }
+    }
+}
+
+impl Buffers {
+    /// Gives back the memory of a line far longer than usual.
+    pub(crate) fn trim(&mut self) {
+        lattice::trim(&mut self.reached, RETAINED_NODES);
+        lattice::trim(&mut self.path, RETAINED_NODES);
+    }
+}
+
+/// The minimum-cost path through `lattice`, BOS and EOS excluded, as node indices in text
+/// order; `None` when no path reaches EOS.
+pub(crate) fn best_path<'b>(
+    lattice: &Lattice<'_, '_>,
     dict: &Dictionary,
-) -> Result<Option<Vec<Morpheme>>, Error> {
-    let reached = forward(lattice, dict);
-    backward(&reached, dict)
+    buffers: &'b mut Buffers,
+) -> Option<&'b [u32]> {
+    forward(lattice, dict, buffers);
+    backward(lattice, buffers)
 }
 
-fn forward<'l, 't>(lattice: &'l Lattice<'t>, dict: &Dictionary) -> Vec<Vec<Reached<'l, 't>>> {
-    let slots = lattice.slots();
-    let mut reached: Vec<Vec<Reached<'l, 't>>> = vec![Vec::new(); slots.len()];
-    if let (Some(bos), Some(first)) = (slots.first().and_then(|s| s.first()), reached.first_mut()) {
-        first.push(Reached {
-            node: bos,
+/// Fills `buffers.reached`.
+///
+/// Nodes are visited in build order, which is start order, and a predecessor ends at the
+/// node's start, so it was built (and reached) before the node. The nodes starting at one
+/// offset share their predecessors, which are gathered once per offset into a contiguous
+/// buffer: the inner loop, run once per edge, reads that buffer and one matrix row.
+fn forward(lattice: &Lattice<'_, '_>, dict: &Dictionary, buffers: &mut Buffers) {
+    let Buffers {
+        reached,
+        predecessors,
+        ..
+    } = buffers;
+    let nodes = lattice.nodes();
+    reached.clear();
+    reached.resize(nodes.len(), None);
+    if let Some(bos) = reached.first_mut() {
+        *bos = Some(Reached {
             cost: 0,
             prev: None,
         });
     }
-    // Slot 0 holds BOS alone, which `reached` already starts from.
-    for (pos, slot) in slots.iter().enumerate().skip(1) {
-        for node in slot {
-            // A node starting the line follows BOS; any other follows a node ending at its
-            // start, which sits in slot `start + 1`.
-            let prev_slot = if node.start() == 0 {
-                0
-            } else {
-                node.start().saturating_add(1)
+    let mut gathered_at = None;
+    for (index, node) in nodes.iter().enumerate().skip(1) {
+        if gathered_at != Some(node.start()) {
+            predecessors.gather(lattice, reached, node.start());
+            gathered_at = Some(node.start());
+        }
+        let best = cheapest(&predecessors.list, node, dict);
+        if let Some(slot) = reached.get_mut(index) {
+            *slot = best;
+        }
+    }
+}
+
+/// The cheapest way to reach `node` from `predecessors`.
+///
+/// The winner is the cheapest, the first built among equals (the smallest index). The word cost
+/// is the same for every predecessor, so it is added once, to the winner. Costs are i16 sums
+/// over a line of at most [`crate::DictionaryProfile::max_line_bytes`] bytes, far from
+/// saturating, so the order of the additions does not change the result.
+fn cheapest(predecessors: &[Predecessor], node: &Node, dict: &Dictionary) -> Option<Reached> {
+    let row = dict.connection_row(node.left_id());
+    let (first, rest) = predecessors.split_first()?;
+    let mut best_cost = first
+        .cost
+        .saturating_add(i64::from(row.cost(first.right_id)));
+    let mut best_index = first.index;
+    for prev in rest {
+        let cost = prev.cost.saturating_add(i64::from(row.cost(prev.right_id)));
+        if cost < best_cost || (cost == best_cost && prev.index < best_index) {
+            best_cost = cost;
+            best_index = prev.index;
+        }
+    }
+    Some(Reached {
+        cost: best_cost.saturating_add(i64::from(node.wcost())),
+        prev: Some(best_index),
+    })
+}
+
+fn reached_at(reached: &[Option<Reached>], index: u32) -> Option<Reached> {
+    *reached.get(usize::try_from(index).ok()?)?
+}
+
+/// Walks the choices back from EOS into `buffers.path`.
+fn backward<'b>(lattice: &Lattice<'_, '_>, buffers: &'b mut Buffers) -> Option<&'b [u32]> {
+    let Buffers { reached, path, .. } = buffers;
+    let eos = lattice.nodes().len().checked_sub(1)?;
+    // Prefer the EOS node itself; with none reached, the cheapest reached word ending the line
+    // stands in for it (upstream MeCrab took the cheapest entry unconditionally, which dropped
+    // the last word of a sentence whenever a word beat EOS).
+    let end = if let Some(end) = reached.get(eos).copied().flatten() {
+        end
+    } else {
+        let line_end = lattice.nodes().get(eos)?.start();
+        let mut cheapest: Option<Reached> = None;
+        for (index, _) in lattice.ending_at(line_end) {
+            let Some(candidate) = reached_at(reached, index) else {
+                continue;
             };
-            if let Some(best) = cheapest_predecessor(&reached, prev_slot, node, dict)
-                && let Some(here) = reached.get_mut(pos)
-            {
-                here.push(best);
+            if cheapest.is_none_or(|c| candidate.cost <= c.cost) {
+                cheapest = Some(candidate);
             }
         }
-    }
-    reached
-}
-
-/// The cheapest way to reach `node` from the nodes reached in `prev_slot`.
-fn cheapest_predecessor<'l, 't>(
-    reached: &[Vec<Reached<'l, 't>>],
-    prev_slot: usize,
-    node: &'l Node<'t>,
-    dict: &Dictionary,
-) -> Option<Reached<'l, 't>> {
-    let mut best: Option<Reached<'l, 't>> = None;
-    for (index, prev) in reached.get(prev_slot)?.iter().enumerate() {
-        let connection = i64::from(dict.connection_cost(prev.node.right_id(), node.left_id()));
-        let cost = prev
-            .cost
-            .saturating_add(connection)
-            .saturating_add(i64::from(node.wcost()));
-        // Costs are i16 sums over a bounded line, far from saturating. Ties keep the first
-        // predecessor in slot order.
-        if best.is_none_or(|b| cost < b.cost) {
-            best = Some(Reached {
-                node,
-                cost,
-                prev: Some((prev_slot, index)),
-            });
-        }
-    }
-    best
-}
-
-fn backward(
-    reached: &[Vec<Reached<'_, '_>>],
-    dict: &Dictionary,
-) -> Result<Option<Vec<Morpheme>>, Error> {
-    let Some(last) = reached.last() else {
-        return Ok(None);
+        cheapest?
     };
-    // Prefer the EOS node itself; with none, the cheapest word in the last slot stands in for
-    // it (upstream MeCrab took the cheapest entry unconditionally, which dropped the last word
-    // of a sentence whenever a word beat EOS).
-    let end = last
-        .iter()
-        .find(|r| r.node.surface().is_empty())
-        .or_else(|| last.iter().min_by_key(|r| r.cost));
-    let Some(end) = end else {
-        return Ok(None);
-    };
-    let mut path = Vec::new();
+    path.clear();
     let mut cursor = end.prev;
-    while let Some(current) = cursor.and_then(|(slot, index)| reached.get(slot)?.get(index)) {
-        let node = current.node;
-        if !node.surface().is_empty() {
-            path.push(Morpheme::new(
-                String::from(node.surface()),
-                feature(node, dict)?,
-            ));
+    while let Some(index) = cursor {
+        let Some(current) = reached_at(reached, index) else {
+            break;
+        };
+        // BOS has no predecessor and is not part of the path.
+        if current.prev.is_some() {
+            path.push(index);
         }
         cursor = current.prev;
     }
     path.reverse();
-    Ok(Some(path))
+    Some(path.as_slice())
 }
 
-/// A node's feature string: read from the dictionary only here, for the chosen path.
-fn feature(node: &Node<'_>, dict: &Dictionary) -> Result<String, Error> {
+/// A node's feature bytes into `out` (cleared first): read from the dictionary only here, for
+/// the chosen path.
+///
+/// # Errors
+///
+/// [`Error::OutOfBounds`] when a feature string cannot be read.
+pub(crate) fn feature_into(node: &Node, dict: &Dictionary, out: &mut Vec<u8>) -> Result<(), Error> {
     match node.feature() {
         // Only dictionary entries carry `Feature::Dictionary`, so the word id names a token.
-        Feature::Dictionary => dict.feature(node.word_id()),
-        Feature::Empty => Ok(String::new()),
-        Feature::Inline(text) => Ok(text.clone()),
+        Feature::Dictionary => dict.feature_into(node.word_id(), out),
+        Feature::Empty => {
+            out.clear();
+            Ok(())
+        }
+        Feature::Fallback(category) => {
+            out.clear();
+            out.extend_from_slice("未知語,".as_bytes());
+            out.extend_from_slice(dict.char_name(category).as_bytes());
+            Ok(())
+        }
     }
 }
 
@@ -150,11 +254,6 @@ impl Morpheme {
     #[must_use]
     pub fn surface(&self) -> &str {
         &self.surface
-    }
-
-    /// The morpheme's text, owned.
-    pub(crate) fn into_surface(self) -> String {
-        self.surface
     }
 
     /// Its comma-separated feature string; empty for unknown words.

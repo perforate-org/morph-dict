@@ -5,7 +5,7 @@ mod fixture;
 
 use morph_dict::{
     Analyzer, ByteImage, ContainerError, DictionaryError, DictionaryProfile, Emission, Error,
-    HeapImage, ImageKind, container,
+    HeapImage, ImageKind, Workspace, container,
 };
 use proptest::prelude::*;
 extern crate alloc;
@@ -305,6 +305,17 @@ proptest! {
         let tiled: String = morphemes.iter().map(morph_dict::Morpheme::surface).collect();
         let lines: String = input.lines().filter(|l| !l.trim().is_empty()).collect();
         prop_assert_eq!(tiled, lines);
+    }
+
+    #[test]
+    fn a_reused_workspace_analyzes_as_a_fresh_one(inputs in proptest::collection::vec(text(), 1..8)) {
+        // One workspace across texts of every length: what a line leaves behind in it never
+        // reaches the next.
+        let a = analyzer();
+        let mut workspace = Workspace::new();
+        for input in &inputs {
+            prop_assert_eq!(a.analyze_in(input, &mut workspace).unwrap(), a.analyze(input).unwrap());
+        }
     }
 
     #[test]

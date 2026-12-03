@@ -11,18 +11,18 @@ pub(crate) use sys_dic::DictEntry;
 use crate::container::{self, ContainerEntry};
 use crate::error::{DictionaryError, Error, ImageKind};
 use crate::image::{ByteImage, OffsetImage};
-use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use char_def::CharDef;
-use matrix::ConnectionMatrix;
+use matrix::{ConnectionMatrix, ConnectionRow};
 use sys_dic::{SysDic, UNKNOWN_DICTIONARY};
 
 /// A dictionary ready for analysis.
 #[derive(Debug)]
 pub(crate) struct Dictionary {
     system: SysDic,
-    unknown: SysDic,
+    /// `unk.dic`'s entries for each of the 256 character classes, looked up once at open.
+    unknown: Vec<Vec<DictEntry>>,
     matrix: ConnectionMatrix,
     chars: CharDef,
 }
@@ -58,6 +58,13 @@ impl Dictionary {
         }
         let matrix = ConnectionMatrix::read(window(ImageKind::Matrix)?.as_ref())?;
         let chars = CharDef::read(window(ImageKind::CharBin)?.as_ref())?;
+        let unknown = CharCategory::all()
+            .map(|category| {
+                let mut entries = Vec::new();
+                unknown.prefix_entries_into(chars.name(category), &mut entries);
+                entries
+            })
+            .collect();
         Ok(Self {
             system,
             unknown,
@@ -67,31 +74,30 @@ impl Dictionary {
     }
 
     /// System entries whose surface is a prefix of `key`, into `out`.
-    pub(crate) fn lookup_into(&self, key: &str, out: &mut Vec<DictEntry>) -> Result<(), Error> {
-        self.system.prefix_entries_into(key, out)
+    pub(crate) fn lookup_into(&self, key: &str, out: &mut Vec<DictEntry>) {
+        self.system.prefix_entries_into(key, out);
     }
 
     /// Unknown-word entries of `category`, each spanning `length` bytes, into `out`.
     ///
-    /// The lookup is a prefix search over the class name, as upstream MeCrab's: `KANJINUMERIC`
-    /// also yields the `KANJI` entries. Kept for parity with the analyzer it was measured as.
+    /// The entries were found at open by a prefix search over the class name, as upstream
+    /// MeCrab's: `KANJINUMERIC` also yields the `KANJI` entries. Kept for parity with the
+    /// analyzer it was measured as.
     pub(crate) fn unknown_into(
         &self,
         category: CharCategory,
         length: usize,
         out: &mut Vec<DictEntry>,
-    ) -> Result<(), Error> {
-        self.unknown
-            .prefix_entries_into(self.chars.name(category), out)?;
-        for entry in out.iter_mut() {
-            *entry = entry.with_length(length);
+    ) {
+        out.clear();
+        if let Some(entries) = self.unknown.get(category.index()) {
+            out.extend(entries.iter().map(|entry| entry.with_length(length)));
         }
-        Ok(())
     }
 
-    /// The cost of connecting right id `right` to left id `left`.
-    pub(crate) fn connection_cost(&self, right: u16, left: u16) -> i16 {
-        self.matrix.cost(right, left)
+    /// The connection costs into left id `left`.
+    pub(crate) fn connection_row(&self, left: u16) -> ConnectionRow<'_> {
+        self.matrix.row(left)
     }
 
     /// The class and rules of `c`.
@@ -109,8 +115,8 @@ impl Dictionary {
         self.chars.category(c)
     }
 
-    /// The feature string of system token `word_id`.
-    pub(crate) fn feature(&self, word_id: u32) -> Result<String, Error> {
-        self.system.feature(word_id)
+    /// The feature bytes of system token `word_id` into `out` (cleared first).
+    pub(crate) fn feature_into(&self, word_id: u32, out: &mut Vec<u8>) -> Result<(), Error> {
+        self.system.feature_into(word_id, out)
     }
 }

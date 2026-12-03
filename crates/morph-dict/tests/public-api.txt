@@ -93,6 +93,7 @@ pub fn morph_dict::ImageKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core:
 pub struct morph_dict::Analyzer
 impl morph_dict::Analyzer
 pub fn morph_dict::Analyzer::analyze(&self, &str) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, morph_dict::Error>
+pub fn morph_dict::Analyzer::analyze_in(&self, &str, &mut morph_dict::Workspace) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, morph_dict::Error>
 pub fn morph_dict::Analyzer::morphemes(&self, &str) -> core::result::Result<alloc::vec::Vec<morph_dict::Morpheme>, morph_dict::Error>
 pub fn morph_dict::Analyzer::open(&alloc::rcs::arc::Arc<dyn morph_dict::ByteImage>, morph_dict::DictionaryProfile) -> core::result::Result<Self, morph_dict::Error>
 pub const fn morph_dict::Analyzer::profile(&self) -> &morph_dict::DictionaryProfile
@@ -138,6 +139,11 @@ pub fn morph_dict::Error::from(morph_dict::OutOfBounds) -> Self
 impl core::error::Error for morph_dict::OutOfBounds
 impl core::fmt::Display for morph_dict::OutOfBounds
 pub fn morph_dict::OutOfBounds::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct morph_dict::Workspace
+impl morph_dict::Workspace
+pub fn morph_dict::Workspace::new() -> Self
+impl core::fmt::Debug for morph_dict::Workspace
+pub fn morph_dict::Workspace::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub trait morph_dict::ByteImage: core::marker::Send + core::marker::Sync
 pub fn morph_dict::ByteImage::as_contiguous(&self) -> core::option::Option<&[u8]>
 pub fn morph_dict::ByteImage::is_empty(&self) -> bool

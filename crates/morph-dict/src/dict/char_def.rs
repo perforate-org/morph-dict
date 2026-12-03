@@ -23,6 +23,18 @@ const NAME_SIZE: u64 = 32;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub(crate) struct CharCategory(u8);
 
+impl CharCategory {
+    /// Every class id a packed [`CharInfo`] can hold.
+    pub(crate) fn all() -> impl Iterator<Item = Self> {
+        (0..=u8::MAX).map(Self)
+    }
+
+    /// The id, as an index into per-class tables.
+    pub(crate) fn index(self) -> usize {
+        usize::from(self.0)
+    }
+}
+
 /// One code point's class and unknown-word rules, packed as
 /// `type 18 | default_type 8 | length 4 | group 1 | invoke 1` (low bits first).
 #[derive(Clone, Copy, Debug, Default)]

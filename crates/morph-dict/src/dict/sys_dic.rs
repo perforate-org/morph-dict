@@ -19,14 +19,13 @@
 //!
 //! A trie value packs `token_start << 8 | token_count`: the tokens of one surface are adjacent.
 //!
-//! The image is opened with the residency split: the index region (header, trie, tokens) is
-//! copied to the heap, where lookups read it in place; the feature region stays behind the
-//! original image and is read only for the morphemes of the chosen path.
+//! The image is opened with the residency split: the trie and the tokens are copied to the heap,
+//! where lookups index them as slices; the feature region stays behind the original image and is
+//! read only for the morphemes of the chosen path.
 
 use super::trie::DoubleArrayTrie;
 use crate::error::{DictionaryError, Error, ImageKind};
-use crate::image::{ByteImage, HeapImage, OffsetImage, OutOfBounds, read_array, read_vec};
-use alloc::string::String;
+use crate::image::{ByteImage, OffsetImage, read_array, read_vec};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt;
@@ -41,10 +40,10 @@ const DIC_VERSION: u32 = 102;
 const HEADER_SIZE: u64 = 72;
 
 /// Bytes per token.
-const TOKEN_SIZE: u64 = 16;
+const TOKEN_SIZE: usize = 16;
 
 /// Bytes per chunk when scanning a feature string for its NUL terminator.
-const FEATURE_CHUNK: usize = 256;
+const FEATURE_CHUNK: usize = 128;
 
 /// The dictionary type of `unk.dic`.
 pub(crate) const UNKNOWN_DICTIONARY: u32 = 2;
@@ -56,6 +55,19 @@ pub(crate) struct Token {
     right_id: u16,
     wcost: i16,
     feature_offset: u32,
+}
+
+impl Token {
+    /// Decodes one 16-byte token; the part-of-speech id and the compound field are unused.
+    const fn decode(bytes: &[u8; TOKEN_SIZE]) -> Self {
+        let [l0, l1, r0, r1, _p0, _p1, w0, w1, f0, f1, f2, f3, ..] = *bytes;
+        Self {
+            left_id: u16::from_le_bytes([l0, l1]),
+            right_id: u16::from_le_bytes([r0, r1]),
+            wcost: i16::from_le_bytes([w0, w1]),
+            feature_offset: u32::from_le_bytes([f0, f1, f2, f3]),
+        }
+    }
 }
 
 /// A prefix match with its token: what a lattice node is built from.
@@ -159,11 +171,12 @@ impl Header {
 
 /// A `sys.dic`-format dictionary opened with the residency split.
 pub(crate) struct SysDic {
-    /// Header, trie and tokens, on the heap.
-    index: Arc<dyn ByteImage>,
     /// The feature strings, addressed from zero.
     features: Arc<dyn ByteImage>,
+    /// The trie, on the heap.
     trie: DoubleArrayTrie,
+    /// The word parameters, on the heap: 16 bytes per word id.
+    tokens: Vec<u8>,
     header: Header,
 }
 
@@ -172,12 +185,13 @@ impl fmt::Debug for SysDic {
         f.debug_struct("SysDic")
             .field("header", &self.header)
             .field("trie", &self.trie)
+            .field("tokens", &self.tokens.len().checked_div(TOKEN_SIZE))
             .finish_non_exhaustive()
     }
 }
 
 impl SysDic {
-    /// Opens `image` (the whole dictionary, any backing): its index region is copied to the
+    /// Opens `image` (the whole dictionary, any backing): its trie and tokens are copied to the
     /// heap, its feature region stays behind `image`.
     ///
     /// # Errors
@@ -186,21 +200,21 @@ impl SysDic {
     /// read.
     pub(crate) fn open(image: Arc<dyn ByteImage>, kind: ImageKind) -> Result<Self, Error> {
         let header = Header::read(image.as_ref(), kind)?;
-        let overflow = Error::dictionary(kind, DictionaryError::Overflow);
-        let index_len = usize::try_from(header.feature_offset()).map_err(|_| overflow.clone())?;
-        let index: Arc<dyn ByteImage> =
-            Arc::new(HeapImage::from_vec(read_vec(image.as_ref(), 0, index_len)?));
+        let overflow = || Error::dictionary(kind, DictionaryError::Overflow);
+        let trie_len = usize::try_from(header.trie_len).map_err(|_| overflow())?;
+        let token_len = usize::try_from(header.token_len).map_err(|_| overflow())?;
+        let trie = DoubleArrayTrie::read(image.as_ref(), HEADER_SIZE, trie_len)?;
+        let tokens = read_vec(image.as_ref(), header.token_offset(), token_len)?;
         let feature_len = image.len().saturating_sub(header.feature_offset());
         let features: Arc<dyn ByteImage> = Arc::new(OffsetImage::new(
             image,
             header.feature_offset(),
             feature_len,
         )?);
-        let trie = DoubleArrayTrie::new(Arc::clone(&index), HEADER_SIZE, header.trie_len)?;
         Ok(Self {
-            index,
             features,
             trie,
+            tokens,
             header,
         })
     }
@@ -212,38 +226,19 @@ impl SysDic {
 
     /// Every entry whose surface is a prefix of `key`, into `out` (cleared first): the lattice's
     /// per-position lookup, allocation-free once `out` has grown.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::OutOfBounds`] when the index cannot be read (never for a validated dictionary).
-    pub(crate) fn prefix_entries_into(
-        &self,
-        key: &str,
-        out: &mut Vec<DictEntry>,
-    ) -> Result<(), Error> {
+    pub(crate) fn prefix_entries_into(&self, key: &str, out: &mut Vec<DictEntry>) {
         out.clear();
-        let mut failure = None;
         self.trie.for_each_prefix(key.as_bytes(), |value, length| {
-            if failure.is_none()
-                && let Err(error) = self.push_tokens(value, length, out)
-            {
-                failure = Some(error);
-            }
-        })?;
-        failure.map_or(Ok(()), |error| Err(error.into()))
+            self.push_tokens(value, length, out);
+        });
     }
 
     /// Pushes the tokens a trie value names.
-    fn push_tokens(
-        &self,
-        value: u32,
-        length: usize,
-        out: &mut Vec<DictEntry>,
-    ) -> Result<(), OutOfBounds> {
+    fn push_tokens(&self, value: u32, length: usize, out: &mut Vec<DictEntry>) {
         let start = value >> 8;
         let count = value & 0xff;
         for word_id in (0..count).map_while(|i| start.checked_add(i)) {
-            if let Some(token) = self.token(word_id)? {
+            if let Some(token) = self.token(word_id) {
                 out.push(DictEntry {
                     length,
                     word_id,
@@ -251,41 +246,28 @@ impl SysDic {
                 });
             }
         }
-        Ok(())
     }
 
     /// The token `word_id`, or `None` past the token array.
-    fn token(&self, word_id: u32) -> Result<Option<Token>, OutOfBounds> {
-        let index = u64::from(word_id);
-        if index >= self.header.token_len.checked_div(TOKEN_SIZE).unwrap_or(0) {
-            return Ok(None);
-        }
-        let at = self
-            .header
-            .token_offset()
-            .saturating_add(index.saturating_mul(TOKEN_SIZE));
-        let [l0, l1, r0, r1, _p0, _p1, w0, w1, f0, f1, f2, f3, ..] =
-            read_array::<16>(self.index.as_ref(), at)?;
-        Ok(Some(Token {
-            left_id: u16::from_le_bytes([l0, l1]),
-            right_id: u16::from_le_bytes([r0, r1]),
-            wcost: i16::from_le_bytes([w0, w1]),
-            feature_offset: u32::from_le_bytes([f0, f1, f2, f3]),
-        }))
+    fn token(&self, word_id: u32) -> Option<Token> {
+        let tokens: &[[u8; TOKEN_SIZE]] = self.tokens.as_chunks().0;
+        tokens
+            .get(usize::try_from(word_id).ok()?)
+            .map(Token::decode)
     }
 
-    /// The feature string of token `word_id`; empty for an unknown token, an offset past the
-    /// feature region, or bytes that are not UTF-8.
+    /// The feature bytes of token `word_id` into `out` (cleared first); empty for an unknown
+    /// token or an offset past the feature region.
     ///
     /// # Errors
     ///
     /// [`Error::OutOfBounds`] when the feature region cannot be read.
-    pub(crate) fn feature(&self, word_id: u32) -> Result<String, Error> {
-        let Some(token) = self.token(word_id)? else {
-            return Ok(String::new());
+    pub(crate) fn feature_into(&self, word_id: u32, out: &mut Vec<u8>) -> Result<(), Error> {
+        out.clear();
+        let Some(token) = self.token(word_id) else {
+            return Ok(());
         };
         let end = self.header.feature_len;
-        let mut out = Vec::with_capacity(64);
         let mut chunk = [0u8; FEATURE_CHUNK];
         // Up to the NUL, or the region's end for an unterminated last string.
         for pos in (u64::from(token.feature_offset)..end).step_by(FEATURE_CHUNK) {
@@ -301,13 +283,14 @@ impl SysDic {
             }
             out.extend_from_slice(buf);
         }
-        Ok(String::from_utf8(out).unwrap_or_default())
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::image::HeapImage;
 
     #[test]
     fn short_images_are_too_small() {
