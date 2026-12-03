@@ -92,6 +92,32 @@ impl Predecessors {
             self.list.push(candidate);
         }
     }
+
+    /// The cheapest way to reach `node` from the gathered predecessors.
+    ///
+    /// The winner is the cheapest, the first built among equals (the smallest index). The word cost
+    /// is the same for every predecessor, so it is added once, to the winner. Costs are i16 sums
+    /// over a line of at most [`crate::DictionaryProfile::max_line_bytes`] bytes, far from
+    /// saturating, so the order of the additions does not change the result.
+    fn cheapest(&self, node: &Node, dict: &Dictionary) -> Option<Reached> {
+        let row = dict.connection_row(node.left_id());
+        let (first, rest) = self.list.split_first()?;
+        let mut best_cost = first
+            .cost
+            .saturating_add(i64::from(row.cost(first.right_id)));
+        let mut best_index = first.index;
+        for prev in rest {
+            let cost = prev.cost.saturating_add(i64::from(row.cost(prev.right_id)));
+            if cost < best_cost || (cost == best_cost && prev.index < best_index) {
+                best_cost = cost;
+                best_index = prev.index;
+            }
+        }
+        Some(Reached {
+            cost: best_cost.saturating_add(i64::from(node.wcost())),
+            prev: Some(best_index),
+        })
+    }
 }
 
 impl Buffers {
@@ -140,37 +166,11 @@ fn forward(lattice: &Lattice<'_, '_>, dict: &Dictionary, buffers: &mut Buffers) 
             predecessors.gather(lattice, reached, node.start());
             gathered_at = Some(node.start());
         }
-        let best = cheapest(&predecessors.list, node, dict);
+        let best = predecessors.cheapest(node, dict);
         if let Some(slot) = reached.get_mut(index) {
             *slot = best;
         }
     }
-}
-
-/// The cheapest way to reach `node` from `predecessors`.
-///
-/// The winner is the cheapest, the first built among equals (the smallest index). The word cost
-/// is the same for every predecessor, so it is added once, to the winner. Costs are i16 sums
-/// over a line of at most [`crate::DictionaryProfile::max_line_bytes`] bytes, far from
-/// saturating, so the order of the additions does not change the result.
-fn cheapest(predecessors: &[Predecessor], node: &Node, dict: &Dictionary) -> Option<Reached> {
-    let row = dict.connection_row(node.left_id());
-    let (first, rest) = predecessors.split_first()?;
-    let mut best_cost = first
-        .cost
-        .saturating_add(i64::from(row.cost(first.right_id)));
-    let mut best_index = first.index;
-    for prev in rest {
-        let cost = prev.cost.saturating_add(i64::from(row.cost(prev.right_id)));
-        if cost < best_cost || (cost == best_cost && prev.index < best_index) {
-            best_cost = cost;
-            best_index = prev.index;
-        }
-    }
-    Some(Reached {
-        cost: best_cost.saturating_add(i64::from(node.wcost())),
-        prev: Some(best_index),
-    })
 }
 
 fn reached_at(reached: &[Option<Reached>], index: u32) -> Option<Reached> {
