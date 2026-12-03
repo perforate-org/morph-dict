@@ -213,7 +213,8 @@ fn char_bin(names: &[&str], rules: &[(u32, u32, u32)], members: &[(char, u32)]) 
 /// A small Japanese dictionary: 走った, 走る, the particle は, nouns whose lemma column is
 /// another word (ネコ → 猫), `*` (猫) or empty (犬), a costly ab and はa, an `ALPHA` unknown class
 /// (a–z, invoked and grouped) and a `SYMBOL` one (`!?#`, invoked, up to two characters, not
-/// grouped).
+/// grouped), and three mecab-ko-dic entries: the inflected 갔 (가 + 았), the ending 어요 and
+/// the copula 이.
 pub(crate) fn images() -> Vec<(&'static str, Vec<u8>)> {
     let mut system = vec![
         Entry {
@@ -271,6 +272,27 @@ pub(crate) fn images() -> Vec<(&'static str, Vec<u8>)> {
             right: 0,
             wcost: 9000,
             feature: "名詞,一般,*,*,*,*,はa,ハエー,ハエー",
+        },
+        Entry {
+            key: "갔",
+            left: 1,
+            right: 0,
+            wcost: 300,
+            feature: "VV+EP,*,T,갔,Inflect,VV,EP,가/VV/*+았/EP/*",
+        },
+        Entry {
+            key: "어요",
+            left: 0,
+            right: 0,
+            wcost: 100,
+            feature: "EF,*,F,어요,*,*,*,*",
+        },
+        Entry {
+            key: "이",
+            left: 0,
+            right: 0,
+            wcost: 100,
+            feature: "VCP,*,F,이,*,*,*,*",
         },
     ];
     system.sort_by(|a, b| a.key.as_bytes().cmp(b.key.as_bytes()));
