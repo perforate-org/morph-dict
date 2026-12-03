@@ -177,28 +177,32 @@ fn reached_at(reached: &[Option<Reached>], index: u32) -> Option<Reached> {
     *reached.get(usize::try_from(index).ok()?)?
 }
 
+/// Where the path ends: the EOS node itself, or with none reached, the cheapest reached word
+/// ending the line (upstream MeCrab took the cheapest entry unconditionally, which dropped the
+/// last word of a sentence whenever a word beat EOS). Among equals the first built wins.
+fn line_end(lattice: &Lattice<'_, '_>, reached: &[Option<Reached>]) -> Option<Reached> {
+    let eos = lattice.nodes().len().checked_sub(1)?;
+    if let Some(end) = reached.get(eos).copied().flatten() {
+        return Some(end);
+    }
+    let line_end = lattice.nodes().get(eos)?.start();
+    // The nodes come last built first, so a later one wins a tie.
+    lattice
+        .ending_at(line_end)
+        .filter_map(|(index, _)| reached_at(reached, index))
+        .reduce(|cheapest, candidate| {
+            if candidate.cost <= cheapest.cost {
+                candidate
+            } else {
+                cheapest
+            }
+        })
+}
+
 /// Walks the choices back from EOS into `buffers.path`.
 fn backward<'b>(lattice: &Lattice<'_, '_>, buffers: &'b mut Buffers) -> Option<&'b [u32]> {
     let Buffers { reached, path, .. } = buffers;
-    let eos = lattice.nodes().len().checked_sub(1)?;
-    // Prefer the EOS node itself; with none reached, the cheapest reached word ending the line
-    // stands in for it (upstream MeCrab took the cheapest entry unconditionally, which dropped
-    // the last word of a sentence whenever a word beat EOS).
-    let end = if let Some(end) = reached.get(eos).copied().flatten() {
-        end
-    } else {
-        let line_end = lattice.nodes().get(eos)?.start();
-        let mut cheapest: Option<Reached> = None;
-        for (index, _) in lattice.ending_at(line_end) {
-            let Some(candidate) = reached_at(reached, index) else {
-                continue;
-            };
-            if cheapest.is_none_or(|c| candidate.cost <= c.cost) {
-                cheapest = Some(candidate);
-            }
-        }
-        cheapest?
-    };
+    let end = line_end(lattice, reached)?;
     path.clear();
     let mut cursor = end.prev;
     while let Some(index) = cursor {
