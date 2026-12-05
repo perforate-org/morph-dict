@@ -12,6 +12,7 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt;
+use core::ops::Range;
 
 /// A dictionary and its unit-emission profile. Cloning shares the dictionary.
 #[derive(Clone)]
@@ -72,26 +73,27 @@ impl Analyzer {
     /// [`Error::OutOfBounds`] when the dictionary cannot be read.
     pub fn morphemes(&self, text: &str) -> Result<Vec<Morpheme>, Error> {
         let mut out = Vec::new();
-        self.for_each_morpheme(text, &mut Workspace::new(), |surface, feature| {
+        self.for_each_morpheme(text, &mut Workspace::new(), |surface, feature, _| {
             out.push(Morpheme::new(String::from(surface), String::from(feature)));
         })?;
         Ok(out)
     }
 
-    /// Calls `sink(surface, feature)` for each morpheme of each line's minimum-cost path, as
-    /// [`Self::morphemes`] lists them, building every lattice in `workspace`.
+    /// Calls `sink(surface, feature, span)` for each morpheme of each line's minimum-cost path,
+    /// as [`Self::morphemes`] lists them, with `span` the surface's bytes in `text`, building
+    /// every lattice in `workspace`.
     fn for_each_morpheme(
         &self,
         text: &str,
         workspace: &mut Workspace,
-        mut sink: impl FnMut(&str, &str),
+        mut sink: impl FnMut(&str, &str, Range<usize>),
     ) -> Result<(), Error> {
         let Workspace {
             lattice,
             viterbi,
             feature,
         } = workspace;
-        for line in text.lines().filter(|line| !line.trim().is_empty()) {
+        for (line_start, line) in lines(text).filter(|(_, line)| !line.trim().is_empty()) {
             let lattice = Lattice::build(line, &self.dictionary, &self.profile, lattice)?;
             let Some(path) = viterbi::best_path(&lattice, &self.dictionary, viterbi) else {
                 continue;
@@ -102,9 +104,11 @@ impl Analyzer {
             {
                 viterbi::feature_into(node, &self.dictionary, feature)?;
                 // A feature that is not UTF-8 reads as empty.
+                let span = node.span();
                 sink(
                     lattice.surface(node),
                     core::str::from_utf8(feature).unwrap_or_default(),
+                    line_start.saturating_add(span.start)..line_start.saturating_add(span.end),
                 );
             }
         }
@@ -135,13 +139,37 @@ impl Analyzer {
     /// As [`Self::morphemes`].
     pub fn analyze_in(&self, text: &str, workspace: &mut Workspace) -> Result<Vec<String>, Error> {
         let mut units = Vec::new();
-        self.for_each_morpheme(text, workspace, |surface, feature| {
-            self.push_units(surface, feature, &mut units);
+        self.for_each_morpheme(text, workspace, |surface, feature, _| {
+            self.emit_units(surface, feature, |unit| units.push(String::from(unit)));
         })?;
         Ok(units)
     }
 
-    fn push_units(&self, surface: &str, feature: &str, units: &mut Vec<String>) {
+    /// [`Self::analyze_in`] with the bytes of `text` each unit came from: the surface of its
+    /// morpheme, which a lemma and its surface share. A highlighter marks these.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::morphemes`].
+    pub fn analyze_located_in(
+        &self,
+        text: &str,
+        workspace: &mut Workspace,
+    ) -> Result<Vec<Located>, Error> {
+        let mut units = Vec::new();
+        self.for_each_morpheme(text, workspace, |surface, feature, span| {
+            self.emit_units(surface, feature, |unit| {
+                units.push(Located {
+                    unit: String::from(unit),
+                    span: span.clone(),
+                });
+            });
+        })?;
+        Ok(units)
+    }
+
+    /// Calls `emit` with each unit of one morpheme, as [`Self::analyze`] describes.
+    fn emit_units(&self, surface: &str, feature: &str, mut emit: impl FnMut(&str)) {
         if surface.trim().is_empty() {
             return;
         }
@@ -151,18 +179,58 @@ impl Analyzer {
         }
         let lemma = self.profile.lemma(feature);
         match (self.profile.emission(), lemma) {
-            (Emission::Lemma, Some(lemma)) => units.push(String::from(lemma)),
+            (Emission::Lemma, Some(lemma)) => emit(lemma),
             (Emission::LemmaAndSurface, Some(lemma)) => {
-                units.push(String::from(lemma));
+                emit(lemma);
                 if lemma != surface {
-                    units.push(String::from(surface));
+                    emit(surface);
                 }
             }
             (Emission::Lemma | Emission::LemmaAndSurface, None) | (Emission::Surface, _) => {
-                units.push(String::from(surface));
+                emit(surface);
             }
         }
     }
+}
+
+/// One unit of [`Analyzer::analyze_located_in`]: its text and the bytes of the analyzed text it
+/// came from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Located {
+    unit: String,
+    span: Range<usize>,
+}
+
+impl Located {
+    /// The unit, as [`Analyzer::analyze`] emits it.
+    #[must_use]
+    pub fn unit(&self) -> &str {
+        &self.unit
+    }
+
+    /// The bytes of the analyzed text it came from.
+    #[must_use]
+    pub fn span(&self) -> Range<usize> {
+        self.span.clone()
+    }
+
+    /// The unit, owned.
+    #[must_use]
+    pub fn into_unit(self) -> String {
+        self.unit
+    }
+}
+
+/// The lines of `text` as [`str::lines`] splits them, each with the byte it starts at.
+fn lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    text.split_inclusive('\n').scan(0_usize, |start, piece| {
+        let line_start = *start;
+        *start = start.saturating_add(piece.len());
+        let line = piece
+            .strip_suffix('\n')
+            .map_or(piece, |line| line.strip_suffix('\r').unwrap_or(line));
+        Some((line_start, line))
+    })
 }
 
 /// The buffers analysis builds its lattices in, kept between calls by [`Analyzer::analyze_in`].

@@ -40,7 +40,7 @@ pub mod normalize;
 mod profile;
 mod viterbi;
 
-pub use analyzer::{Analyzer, Workspace};
+pub use analyzer::{Analyzer, Located, Workspace};
 pub use error::{ContainerError, DictionaryError, Error, ImageKind};
 pub use image::{ByteImage, HeapImage, OutOfBounds};
 pub use profile::{DictionaryProfile, Emission};
