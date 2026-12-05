@@ -72,56 +72,21 @@ pub fn prepass_located(text: &str) -> Prepassed {
             origins: Origins::Same,
         };
     }
-    let mut normalized = String::with_capacity(text.len());
-    // Where each chunk starts in `normalized` and in `text`.
-    let mut starts: Vec<Chunk> = Vec::new();
-    let mut open: Option<(usize, Pending)> = None;
+    let mut chunker = Chunker {
+        text,
+        normalized: String::with_capacity(text.len()),
+        starts: Vec::new(),
+        open: None,
+    };
     for (at, c) in text.char_indices() {
-        let next = if c.is_ascii() {
-            Pending::Ascii
-        } else if is_stable(c) {
-            Pending::Stable
-        } else if starts_chunk(c) {
-            Pending::Mixed
-        } else {
-            // Joins what precedes it: an ASCII run gives up only its last character.
-            open = match open {
-                Some((start, Pending::Ascii)) if at.saturating_sub(start) > 1 => {
-                    let last = at.saturating_sub(1);
-                    push_chunk(
-                        &mut normalized,
-                        &mut starts,
-                        text,
-                        start..last,
-                        Pending::Ascii,
-                    );
-                    Some((last, Pending::Mixed))
-                }
-                Some((start, _)) => Some((start, Pending::Mixed)),
-                None => Some((at, Pending::Mixed)),
-            };
-            continue;
-        };
-        open = match open {
-            Some((start, Pending::Ascii)) if next == Pending::Ascii => {
-                Some((start, Pending::Ascii))
-            }
-            Some((start, pending)) => {
-                push_chunk(&mut normalized, &mut starts, text, start..at, pending);
-                Some((at, next))
-            }
-            None => Some((at, next)),
-        };
+        match chunk_kind(c) {
+            Some(next) => chunker.start(at, next),
+            None => chunker.join(at),
+        }
     }
-    if let Some((start, pending)) = open {
-        push_chunk(
-            &mut normalized,
-            &mut starts,
-            text,
-            start..text.len(),
-            pending,
-        );
-    }
+    let Chunker {
+        normalized, starts, ..
+    } = chunker.finish();
     let (text_out, chunks) = lowercase_and_strip(&normalized, &starts);
     Prepassed {
         text: text_out,
@@ -129,6 +94,77 @@ pub fn prepass_located(text: &str) -> Prepassed {
             chunks,
             source_len: text.len(),
         },
+    }
+}
+
+/// What kind of chunk `c` starts, or `None` when normalization may join it to what precedes it.
+fn chunk_kind(c: char) -> Option<Pending> {
+    if c.is_ascii() {
+        Some(Pending::Ascii)
+    } else if is_stable(c) {
+        Some(Pending::Stable)
+    } else if starts_chunk(c) {
+        Some(Pending::Mixed)
+    } else {
+        None
+    }
+}
+
+/// [`prepass_located`]'s pass over its text: the chunk still open, and the chunks closed so far,
+/// normalized into `normalized`.
+struct Chunker<'t> {
+    text: &'t str,
+    normalized: String,
+    /// Where each chunk starts in `normalized` and in `text`.
+    starts: Vec<Chunk>,
+    open: Option<(usize, Pending)>,
+}
+
+impl Chunker<'_> {
+    /// A character at `at` that starts a chunk of kind `next` (an ASCII run grows instead).
+    fn start(&mut self, at: usize, next: Pending) {
+        self.open = match self.open {
+            Some((start, Pending::Ascii)) if next == Pending::Ascii => {
+                Some((start, Pending::Ascii))
+            }
+            Some((start, pending)) => {
+                self.close(start..at, pending);
+                Some((at, next))
+            }
+            None => Some((at, next)),
+        };
+    }
+
+    /// A character at `at` that joins what precedes it: an ASCII run gives up only its last
+    /// character.
+    fn join(&mut self, at: usize) {
+        self.open = match self.open {
+            Some((start, Pending::Ascii)) if at.saturating_sub(start) > 1 => {
+                let last = at.saturating_sub(1);
+                self.close(start..last, Pending::Ascii);
+                Some((last, Pending::Mixed))
+            }
+            Some((start, _)) => Some((start, Pending::Mixed)),
+            None => Some((at, Pending::Mixed)),
+        };
+    }
+
+    fn close(&mut self, source: Range<usize>, pending: Pending) {
+        push_chunk(
+            &mut self.normalized,
+            &mut self.starts,
+            self.text,
+            source,
+            pending,
+        );
+    }
+
+    /// Closes the open chunk.
+    fn finish(mut self) -> Self {
+        if let Some((start, pending)) = self.open.take() {
+            self.close(start..self.text.len(), pending);
+        }
+        self
     }
 }
 
