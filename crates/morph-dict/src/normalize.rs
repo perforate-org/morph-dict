@@ -325,11 +325,8 @@ fn lowercase_and_strip(normalized: &str, starts: &[Chunk]) -> (String, Vec<Chunk
             }
         }
     }
-    // Chunks that normalized to nothing at the end.
-    chunks.extend(next.map(|chunk| Chunk {
-        out: out.len(),
-        ..*chunk
-    }));
+    // Every chunk is pushed above: none is empty, and NFKC never normalizes text to nothing, so
+    // each starts at a character of `normalized`.
     (out, chunks)
 }
 

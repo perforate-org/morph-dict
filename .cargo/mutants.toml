@@ -5,7 +5,18 @@
 #
 # `attest` hashes in fixed chunks; `16 + 1024` is just another chunk size, and the digest of a
 # byte stream does not depend on how it is chunked.
+#
+# `prepass_located` cuts its text into chunks that each normalize alone; how finely it cuts is
+# speed, not output: an ASCII run may be one
+# chunk or one per character, a stable character may skip NFKC or go through it (NFKC leaves it
+# alone), and a one-character ASCII run that a combining mark joins leaves behind an empty chunk,
+# which maps nothing, or none.
 exclude_re = [
+    "replace match guard next == Pending::Ascii with false in Chunker",
+    "replace match guard at.saturating_sub\\(start\\) > 1 with true in Chunker",
+    "replace > with >= in Chunker<'_>::join",
+    "replace is_stable -> bool with false",
+    "replace == with != in is_stable",
     "proofs::",
     "<impl fmt::Debug for ",
     "replace \\* with \\+ in attest",
