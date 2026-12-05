@@ -75,15 +75,52 @@ pub fn prepass_located(text: &str) -> Prepassed {
     let mut normalized = String::with_capacity(text.len());
     // Where each chunk starts in `normalized` and in `text`.
     let mut starts: Vec<Chunk> = Vec::new();
-    let mut chunk_start = 0;
-    for (at, c) in text.char_indices().skip(1) {
-        if starts_chunk(c) {
-            push_chunk(&mut normalized, &mut starts, text, chunk_start..at);
-            chunk_start = at;
-        }
+    let mut open: Option<(usize, Pending)> = None;
+    for (at, c) in text.char_indices() {
+        let next = if c.is_ascii() {
+            Pending::Ascii
+        } else if is_stable(c) {
+            Pending::Stable
+        } else if starts_chunk(c) {
+            Pending::Mixed
+        } else {
+            // Joins what precedes it: an ASCII run gives up only its last character.
+            open = match open {
+                Some((start, Pending::Ascii)) if at.saturating_sub(start) > 1 => {
+                    let last = at.saturating_sub(1);
+                    push_chunk(
+                        &mut normalized,
+                        &mut starts,
+                        text,
+                        start..last,
+                        Pending::Ascii,
+                    );
+                    Some((last, Pending::Mixed))
+                }
+                Some((start, _)) => Some((start, Pending::Mixed)),
+                None => Some((at, Pending::Mixed)),
+            };
+            continue;
+        };
+        open = match open {
+            Some((start, Pending::Ascii)) if next == Pending::Ascii => {
+                Some((start, Pending::Ascii))
+            }
+            Some((start, pending)) => {
+                push_chunk(&mut normalized, &mut starts, text, start..at, pending);
+                Some((at, next))
+            }
+            None => Some((at, next)),
+        };
     }
-    if !text.is_empty() {
-        push_chunk(&mut normalized, &mut starts, text, chunk_start..text.len());
+    if let Some((start, pending)) = open {
+        push_chunk(
+            &mut normalized,
+            &mut starts,
+            text,
+            start..text.len(),
+            pending,
+        );
     }
     let (text_out, chunks) = lowercase_and_strip(&normalized, &starts);
     Prepassed {
@@ -114,11 +151,32 @@ enum Origins {
     },
 }
 
-/// Where one chunk starts in the output and in the source.
+/// Where one chunk starts in the output and in the source, and how its bytes map.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Chunk {
     out: usize,
     source: usize,
+    map: ChunkMap,
+}
+
+/// How the bytes of a chunk map to its source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChunkMap {
+    /// Byte for byte: ASCII, which only lowercases.
+    Linear,
+    /// As a whole: any part of the output came from the whole chunk.
+    Whole,
+}
+
+/// A chunk being gathered: what its characters need.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pending {
+    /// ASCII only: NFKC leaves it alone, one chunk however long.
+    Ascii,
+    /// One character NFKC leaves alone.
+    Stable,
+    /// Characters NFKC must see together.
+    Mixed,
 }
 
 impl Prepassed {
@@ -138,17 +196,35 @@ impl Prepassed {
             Origins::Chunks { chunks, source_len } => {
                 let holding = |at: usize| chunks.partition_point(|chunk| chunk.out <= at);
                 let start_index = holding(out.start).saturating_sub(1);
-                let start = chunks.get(start_index).map_or(0, |chunk| chunk.source);
+                let start = chunks.get(start_index).map_or(0, |chunk| match chunk.map {
+                    ChunkMap::Linear => chunk
+                        .source
+                        .saturating_add(out.start.saturating_sub(chunk.out)),
+                    ChunkMap::Whole => chunk.source,
+                });
                 if out.end <= out.start {
                     return start..start;
                 }
-                let end = chunks
-                    .get(holding(out.end.saturating_sub(1)))
-                    .map_or(*source_len, |next| next.source);
+                let last_index = holding(out.end.saturating_sub(1));
+                let end = match chunks.get(last_index.saturating_sub(1)) {
+                    Some(chunk) if chunk.map == ChunkMap::Linear => chunk
+                        .source
+                        .saturating_add(out.end.saturating_sub(chunk.out)),
+                    _ => chunks
+                        .get(last_index)
+                        .map_or(*source_len, |next| next.source),
+                };
                 start..end.max(start)
             }
         }
     }
+}
+
+/// Whether NFKC leaves `c` alone and never joins it to what precedes it.
+fn is_stable(c: char) -> bool {
+    unicode_normalization::char::canonical_combining_class(c) == 0
+        && unicode_normalization::is_nfkc_quick(core::iter::once(c))
+            == unicode_normalization::IsNormalized::Yes
 }
 
 /// Whether normalization never joins `c` to the characters before it: its decomposition starts
@@ -162,13 +238,29 @@ fn starts_chunk(c: char) -> bool {
     })
 }
 
-/// Appends the NFKC form of `text[range]` to `normalized` and records where it starts.
-fn push_chunk(normalized: &mut String, starts: &mut Vec<Chunk>, text: &str, range: Range<usize>) {
+/// Appends the NFKC form of `text[range]`, gathered as `pending`, to `normalized` and records
+/// where it starts.
+fn push_chunk(
+    normalized: &mut String,
+    starts: &mut Vec<Chunk>,
+    text: &str,
+    range: Range<usize>,
+    pending: Pending,
+) {
+    let source = range.start;
+    let piece = text.get(range).unwrap_or_default();
     starts.push(Chunk {
         out: normalized.len(),
-        source: range.start,
+        source,
+        map: match pending {
+            Pending::Ascii => ChunkMap::Linear,
+            Pending::Stable | Pending::Mixed => ChunkMap::Whole,
+        },
     });
-    normalized.extend(text.get(range).unwrap_or_default().nfkc());
+    match pending {
+        Pending::Ascii | Pending::Stable => normalized.push_str(piece),
+        Pending::Mixed => normalized.extend(piece.nfkc()),
+    }
 }
 
 /// Lowercases `normalized` and strips its variation selectors as [`prepass`] does, moving each
@@ -186,7 +278,7 @@ fn lowercase_and_strip(normalized: &str, starts: &[Chunk]) -> (String, Vec<Chunk
         while let Some(chunk) = next.next_if(|chunk| chunk.out <= at) {
             chunks.push(Chunk {
                 out: out.len(),
-                source: chunk.source,
+                ..*chunk
             });
         }
         for lower in lowered_chars.by_ref().take(c.to_lowercase().count()) {
@@ -198,7 +290,7 @@ fn lowercase_and_strip(normalized: &str, starts: &[Chunk]) -> (String, Vec<Chunk
     // Chunks that normalized to nothing at the end.
     chunks.extend(next.map(|chunk| Chunk {
         out: out.len(),
-        source: chunk.source,
+        ..*chunk
     }));
     (out, chunks)
 }
@@ -283,6 +375,10 @@ mod tests {
         assert_eq!(source("葛\u{E0100}飾区", "葛飾"), "葛\u{E0100}飾");
         assert_eq!(source("ΟΔΟΣ ok", "οδος"), "ΟΔΟΣ");
         assert_eq!(source("abc DEF", "def"), "DEF");
+        // An ASCII run maps byte for byte; a combining mark takes only the letter before it.
+        assert_eq!(source("Hello 世界 World", "orl"), "orl");
+        assert_eq!(source("cafe\u{301} ok", "é"), "e\u{301}");
+        assert_eq!(source("cafe\u{301} ok", "caf"), "caf");
         assert_eq!(prepass_located("ΟΔΟΣ").text(), "οδος");
     }
 
