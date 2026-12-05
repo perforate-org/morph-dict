@@ -13,10 +13,15 @@ pub fn morph_dict::container::attest(&dyn morph_dict::ByteImage, &morph_dict::co
 pub fn morph_dict::container::build<N: core::convert::AsRef<str>, B: core::convert::AsRef<[u8]>>(&[(N, B)]) -> core::result::Result<alloc::vec::Vec<u8>, morph_dict::ContainerError>
 pub fn morph_dict::container::validate(&dyn morph_dict::ByteImage) -> core::result::Result<alloc::vec::Vec<morph_dict::container::ContainerEntry>, morph_dict::Error>
 pub mod morph_dict::normalize
+pub struct morph_dict::normalize::Prepassed
+impl morph_dict::normalize::Prepassed
+pub fn morph_dict::normalize::Prepassed::source_span(&self, core::ops::range::Range<usize>) -> core::ops::range::Range<usize>
+pub fn morph_dict::normalize::Prepassed::text(&self) -> &str
 pub fn morph_dict::normalize::fold_unit(&mut alloc::string::String)
 pub fn morph_dict::normalize::fold_units(&mut [alloc::string::String])
 pub const fn morph_dict::normalize::is_variation_selector(char) -> bool
 pub fn morph_dict::normalize::prepass(&str) -> alloc::string::String
+pub fn morph_dict::normalize::prepass_located(&str) -> morph_dict::normalize::Prepassed
 #[non_exhaustive] pub enum morph_dict::ContainerError
 pub morph_dict::ContainerError::BadMagic
 pub morph_dict::ContainerError::DuplicateName
@@ -94,6 +99,7 @@ pub struct morph_dict::Analyzer
 impl morph_dict::Analyzer
 pub fn morph_dict::Analyzer::analyze(&self, &str) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, morph_dict::Error>
 pub fn morph_dict::Analyzer::analyze_in(&self, &str, &mut morph_dict::Workspace) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, morph_dict::Error>
+pub fn morph_dict::Analyzer::analyze_located_in(&self, &str, &mut morph_dict::Workspace) -> core::result::Result<alloc::vec::Vec<morph_dict::Located>, morph_dict::Error>
 pub fn morph_dict::Analyzer::morphemes(&self, &str) -> core::result::Result<alloc::vec::Vec<morph_dict::Morpheme>, morph_dict::Error>
 pub fn morph_dict::Analyzer::open(&alloc::rcs::arc::Arc<dyn morph_dict::ByteImage>, morph_dict::DictionaryProfile) -> core::result::Result<Self, morph_dict::Error>
 pub const fn morph_dict::Analyzer::profile(&self) -> &morph_dict::DictionaryProfile
@@ -124,6 +130,11 @@ pub fn morph_dict::HeapImage::as_contiguous(&self) -> core::option::Option<&[u8]
 pub fn morph_dict::HeapImage::is_empty(&self) -> bool
 pub fn morph_dict::HeapImage::len(&self) -> u64
 pub fn morph_dict::HeapImage::read_exact_at(&self, u64, &mut [u8]) -> core::result::Result<(), morph_dict::OutOfBounds>
+pub struct morph_dict::Located
+impl morph_dict::Located
+pub fn morph_dict::Located::into_unit(self) -> alloc::string::String
+pub fn morph_dict::Located::span(&self) -> core::ops::range::Range<usize>
+pub fn morph_dict::Located::unit(&self) -> &str
 pub struct morph_dict::Morpheme
 impl morph_dict::Morpheme
 pub fn morph_dict::Morpheme::feature(&self) -> &str

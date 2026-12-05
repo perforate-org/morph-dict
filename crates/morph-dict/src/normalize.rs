@@ -21,6 +21,8 @@
 //! idempotent and adds no error paths (fail-closed posture unchanged).
 
 use alloc::string::String;
+use alloc::vec::Vec;
+use core::ops::Range;
 use unicode_normalization::UnicodeNormalization;
 
 /// Whole-text pre-pass (runs BEFORE tokenization): NFKC → Unicode lowercase →
@@ -52,6 +54,153 @@ fn prepass_unicode(text: &str) -> String {
     } else {
         normalized
     }
+}
+
+/// [`prepass`] that also says where each part of its output came from in `text`: what a
+/// highlighter needs to mark the source of an analyzed unit.
+///
+/// The text splits before every character that normalization never joins to what precedes it
+/// (its decomposition starts with a starter whose NFC quick check is `Yes`); each such chunk normalizes on its
+/// own, so the output is exactly [`prepass`]'s, and every output byte maps back to its chunk.
+/// A chunk is usually one character; a base with its combining marks, or halfwidth ﾊﾟ, is one
+/// chunk.
+#[must_use]
+pub fn prepass_located(text: &str) -> Prepassed {
+    if text.is_ascii() {
+        return Prepassed {
+            text: text.to_ascii_lowercase(),
+            origins: Origins::Same,
+        };
+    }
+    let mut normalized = String::with_capacity(text.len());
+    // Where each chunk starts in `normalized` and in `text`.
+    let mut starts: Vec<Chunk> = Vec::new();
+    let mut chunk_start = 0;
+    for (at, c) in text.char_indices().skip(1) {
+        if starts_chunk(c) {
+            push_chunk(&mut normalized, &mut starts, text, chunk_start..at);
+            chunk_start = at;
+        }
+    }
+    if !text.is_empty() {
+        push_chunk(&mut normalized, &mut starts, text, chunk_start..text.len());
+    }
+    let (text_out, chunks) = lowercase_and_strip(&normalized, &starts);
+    Prepassed {
+        text: text_out,
+        origins: Origins::Chunks {
+            chunks,
+            source_len: text.len(),
+        },
+    }
+}
+
+/// The output of [`prepass_located`]: the prepassed text and where its parts came from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Prepassed {
+    text: String,
+    origins: Origins,
+}
+
+/// How the prepassed text maps back to its source.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Origins {
+    /// Byte for byte (ASCII, which only lowercases).
+    Same,
+    /// Chunk by chunk, in order.
+    Chunks {
+        chunks: Vec<Chunk>,
+        source_len: usize,
+    },
+}
+
+/// Where one chunk starts in the output and in the source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Chunk {
+    out: usize,
+    source: usize,
+}
+
+impl Prepassed {
+    /// The prepassed text, equal to [`prepass`] of the source.
+    #[must_use]
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// The source bytes that `out`, a byte range of [`Self::text`], came from: from the start
+    /// of the chunk holding its first byte to the end of the chunk holding its last. An empty
+    /// range maps to an empty range at its chunk's start.
+    #[must_use]
+    pub fn source_span(&self, out: Range<usize>) -> Range<usize> {
+        match &self.origins {
+            Origins::Same => out,
+            Origins::Chunks { chunks, source_len } => {
+                let holding = |at: usize| chunks.partition_point(|chunk| chunk.out <= at);
+                let start_index = holding(out.start).saturating_sub(1);
+                let start = chunks.get(start_index).map_or(0, |chunk| chunk.source);
+                if out.end <= out.start {
+                    return start..start;
+                }
+                let end = chunks
+                    .get(holding(out.end.saturating_sub(1)))
+                    .map_or(*source_len, |next| next.source);
+                start..end.max(start)
+            }
+        }
+    }
+}
+
+/// Whether normalization never joins `c` to the characters before it: its decomposition starts
+/// with a starter that composes with nothing before it (so canonical reordering and composition
+/// both stop there).
+fn starts_chunk(c: char) -> bool {
+    core::iter::once(c).nfkd().next().is_some_and(|first| {
+        unicode_normalization::char::canonical_combining_class(first) == 0
+            && unicode_normalization::is_nfc_quick(core::iter::once(first))
+                == unicode_normalization::IsNormalized::Yes
+    })
+}
+
+/// Appends the NFKC form of `text[range]` to `normalized` and records where it starts.
+fn push_chunk(normalized: &mut String, starts: &mut Vec<Chunk>, text: &str, range: Range<usize>) {
+    starts.push(Chunk {
+        out: normalized.len(),
+        source: range.start,
+    });
+    normalized.extend(text.get(range).unwrap_or_default().nfkc());
+}
+
+/// Lowercases `normalized` and strips its variation selectors as [`prepass`] does, moving each
+/// chunk's output start along.
+fn lowercase_and_strip(normalized: &str, starts: &[Chunk]) -> (String, Vec<Chunk>) {
+    // The whole-string lowercase, for its one context-dependent mapping (a final Σ becomes ς);
+    // every other character lowercases to `char::to_lowercase`, which has the same length in
+    // characters, so the two walk in step.
+    let lowered = normalized.to_lowercase();
+    let mut lowered_chars = lowered.chars();
+    let mut out = String::with_capacity(lowered.len());
+    let mut chunks = Vec::with_capacity(starts.len());
+    let mut next = starts.iter().peekable();
+    for (at, c) in normalized.char_indices() {
+        while let Some(chunk) = next.next_if(|chunk| chunk.out <= at) {
+            chunks.push(Chunk {
+                out: out.len(),
+                source: chunk.source,
+            });
+        }
+        for lower in lowered_chars.by_ref().take(c.to_lowercase().count()) {
+            if !is_variation_selector(lower) {
+                out.push(lower);
+            }
+        }
+    }
+    // Chunks that normalized to nothing at the end.
+    chunks.extend(next.map(|chunk| Chunk {
+        out: out.len(),
+        source: chunk.source,
+    }));
+    (out, chunks)
 }
 
 /// Folds the kana counter variants ヶ (U+30F6) and ヵ (U+30F5) to ケ (U+30B1), in place.
@@ -98,6 +247,43 @@ mod tests {
         fn ascii_prepass_equals_the_full_pipeline(text in "[\\x00-\\x7F]{0,64}") {
             proptest::prop_assert_eq!(prepass(&text), prepass_unicode(&text));
         }
+    }
+
+    proptest::proptest! {
+        /// The located prepass outputs exactly the prepass, and its spans are ordered,
+        /// inside the source and on character boundaries.
+        #[test]
+        fn located_prepass_equals_prepass(text in "\\PC{0,24}|[\u{FF8A}\u{FF9F}\u{FF9E}\u{FF76}\u{337F}\u{03A3}\u{03C3}a-zA-Z \u{0301}\u{0308}\u{E0100}\u{FE0F}\u{1100}-\u{1112}\u{1161}-\u{1175}\u{11A8}-\u{11C2}\u{AC00}-\u{D7A3}]{0,24}") {
+            let located = prepass_located(&text);
+            proptest::prop_assert_eq!(located.text(), prepass(&text));
+            let out = located.text();
+            let mut last = 0;
+            for (at, c) in out.char_indices() {
+                let span = located.source_span(at..at.saturating_add(c.len_utf8()));
+                proptest::prop_assert!(span.start <= span.end && span.end <= text.len());
+                proptest::prop_assert!(span.start >= last);
+                proptest::prop_assert!(text.is_char_boundary(span.start) && text.is_char_boundary(span.end));
+                proptest::prop_assert!(span.start < span.end);
+                last = span.start;
+            }
+        }
+    }
+
+    #[test]
+    fn located_prepass_maps_back_to_the_source() {
+        let source = |text: &str, out: &str| {
+            let located = prepass_located(text);
+            let at = located.text().find(out).expect("present");
+            let span = located.source_span(at..at + out.len());
+            text.get(span).unwrap().to_owned()
+        };
+        assert_eq!(source("Ｈｅｌｌｏ Ｗｏｒｌｄ", "world"), "Ｗｏｒｌｄ");
+        assert_eq!(source("東京ﾊﾟﾈﾙ展", "パネ"), "ﾊﾟﾈ");
+        assert_eq!(source("当社は㍿です", "株式"), "㍿");
+        assert_eq!(source("葛\u{E0100}飾区", "葛飾"), "葛\u{E0100}飾");
+        assert_eq!(source("ΟΔΟΣ ok", "οδος"), "ΟΔΟΣ");
+        assert_eq!(source("abc DEF", "def"), "DEF");
+        assert_eq!(prepass_located("ΟΔΟΣ").text(), "οδος");
     }
 
     // -- prepass: NFKC + lowercase parity with the former duplicated copies -------------------

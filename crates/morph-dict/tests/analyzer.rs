@@ -294,7 +294,39 @@ fn text() -> impl Strategy<Value = String> {
     .prop_map(|chars| chars.into_iter().collect())
 }
 
+#[test]
+fn located_units_carry_the_bytes_of_their_morpheme() {
+    let text = "ネコは猫\r\nabc";
+    let located = emitting(Emission::LemmaAndSurface)
+        .analyze_located_in(text, &mut Workspace::new())
+        .unwrap();
+    let shown: Vec<(&str, &str)> = located
+        .iter()
+        .map(|unit| (unit.unit(), text.get(unit.span()).unwrap()))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("猫", "ネコ"),
+            ("ネコ", "ネコ"),
+            ("猫", "猫"),
+            ("abc", "abc")
+        ]
+    );
+}
+
 proptest! {
+    #[test]
+    fn located_analysis_emits_the_same_units(input in text()) {
+        let a = analyzer();
+        let located = a.analyze_located_in(&input, &mut Workspace::new()).unwrap();
+        for unit in &located {
+            prop_assert!(input.get(unit.span()).is_some());
+        }
+        let units: Vec<String> = located.into_iter().map(morph_dict::Located::into_unit).collect();
+        prop_assert_eq!(units, a.analyze(&input).unwrap());
+    }
+
     #[test]
     fn analysis_is_total_and_deterministic(input in text()) {
         let a = analyzer();

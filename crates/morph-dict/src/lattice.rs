@@ -84,6 +84,11 @@ impl Node {
         })
     }
 
+    /// The bytes of its line the node covers.
+    pub(crate) const fn span(&self) -> core::ops::Range<usize> {
+        self.start..self.end()
+    }
+
     /// Its first byte.
     pub(crate) const fn start(&self) -> usize {
         self.start
