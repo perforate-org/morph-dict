@@ -259,7 +259,9 @@ fn push_chunk(
     });
     match pending {
         Pending::Ascii | Pending::Stable => normalized.push_str(piece),
-        Pending::Mixed => normalized.extend(piece.nfkc()),
+        // Through `&mut Chars`, a monomorphization of its own: sharing `prepass`'s would change
+        // how that hot loop compiles (canbench: +4% instructions on 1 MiB of CJK indexing).
+        Pending::Mixed => normalized.extend(piece.chars().by_ref().nfkc()),
     }
 }
 
