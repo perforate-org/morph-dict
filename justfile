@@ -22,7 +22,8 @@ deslop:
 
 # Includes the public API snapshot (`tests/public_api.rs`) and, when `MORPH_DICT_IPADIC` names a
 # compiled ipadic directory, the real-dictionary smoke test (`just ipadic` fetches one), and with
-# `MORPH_DICT_THAI` the Thai one (`just thai` builds it).
+# `MORPH_DICT_THAI` the Thai one (`just thai` builds it), `MORPH_DICT_CHINESE` the Chinese one
+# (`just chinese`).
 test:
     cargo test -p {{crate}} --all-features
 
@@ -86,6 +87,29 @@ thai:
     [ -n "$index" ] || { echo "mecab-dict-index not found; set MECAB_DICT_INDEX" >&2; exit 1; }
     "$index" -d "$dir/src" -o "$dir" -f UTF-8 -t UTF-8 > /dev/null
     echo "export MORPH_DICT_THAI=$PWD/$dir"
+
+# Builds the Chinese dictionary (`dicts/chinese/build.py`) into `crates/morph-dict/tests/dict-zh`
+# from jieba 0.42.1's `dict.txt.big` (MIT), checked against its SHA-256, and prints the
+# `MORPH_DICT_CHINESE` export. Needs what `just thai` needs.
+chinese:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    dir=crates/morph-dict/tests/dict-zh
+    mkdir -p "$dir/data"
+    curl -fsSL -o "$dir/data/dict.txt.big" \
+        https://raw.githubusercontent.com/fxsjy/jieba/v0.42.1/extra_dict/dict.txt.big
+    (cd "$dir/data" && sha256sum -c --quiet) <<'SUMS'
+    b16011275c42955ccd81fc1adecc93a59dbb7926af69d93fc95d4943d40f6aad  dict.txt.big
+    SUMS
+    python3 dicts/chinese/build.py "$dir/data/dict.txt.big" "$dir/src"
+    index=${MECAB_DICT_INDEX:-}
+    for candidate in "$(command -v mecab-dict-index || true)" /usr/lib/mecab/mecab-dict-index \
+        /usr/libexec/mecab/mecab-dict-index "$(brew --prefix 2>/dev/null || true)/libexec/mecab/mecab-dict-index"; do
+        if [ -z "$index" ] && [ -x "$candidate" ]; then index=$candidate; fi
+    done
+    [ -n "$index" ] || { echo "mecab-dict-index not found; set MECAB_DICT_INDEX" >&2; exit 1; }
+    "$index" -d "$dir/src" -o "$dir" -f UTF-8 -t UTF-8 > /dev/null
+    echo "export MORPH_DICT_CHINESE=$PWD/$dir"
 
 # Use the repository's git hooks (`.githooks`): format and lints before a commit, the gate before a
 # push. Once per clone.

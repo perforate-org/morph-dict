@@ -108,6 +108,7 @@ impl core::fmt::Debug for morph_dict::Analyzer
 pub fn morph_dict::Analyzer::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct morph_dict::DictionaryProfile
 impl morph_dict::DictionaryProfile
+pub fn morph_dict::DictionaryProfile::chinese() -> Self
 pub fn morph_dict::DictionaryProfile::drops(&self, &str) -> bool
 pub const fn morph_dict::DictionaryProfile::emission(&self) -> morph_dict::Emission
 pub fn morph_dict::DictionaryProfile::japanese_ipadic() -> Self
