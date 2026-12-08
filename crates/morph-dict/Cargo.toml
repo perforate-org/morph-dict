@@ -35,3 +35,6 @@ name = "public_api"
 
 [[test]]
 name = "thai"
+
+[[test]]
+name = "chinese"

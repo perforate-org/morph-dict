@@ -14,7 +14,8 @@ keeps two promises:
    `Error`, and so is a line longer than the profile allows; analysis stays linear in the line.
 
 What varies by language is the feature layout and the parts of speech an index drops;
-`DictionaryProfile` carries that (`japanese_ipadic`, `korean_mecab_ko_dic`, `thai`). `normalize` holds the
+`DictionaryProfile` carries that (`japanese_ipadic`, `korean_mecab_ko_dic`, `thai`,
+`chinese`). `normalize` holds the
 text folding that index and query share. The crate is `no_std` + `alloc`.
 
 ## Use
@@ -60,7 +61,8 @@ by morpheme.
 `just gate` runs fmt, clippy, tests, docs, deslop-please and qlty; `just kani` the proofs and
 `just mutants` mutation testing. `just ipadic` fetches the compiled mecab-ipadic and prints the
 `MORPH_DICT_IPADIC` export the real-dictionary tests read; without it they pass vacuously.
-`just thai` builds the Thai dictionary (below) and prints the `MORPH_DICT_THAI` export.
+`just thai` builds the Thai dictionary (below) and prints the `MORPH_DICT_THAI` export, `just chinese`
+the Chinese one and `MORPH_DICT_CHINESE`.
 
 ## Thai dictionary
 
@@ -69,12 +71,21 @@ list and the Thai National Corpus word frequencies (both CC0, pinned to PyThaiNL
 SHA-256), costed as a unigram language model, which `mecab-dict-index` compiles. The build is
 deterministic; `DictionaryProfile::thai` reads it.
 
+## Chinese dictionary
+
+`dicts/chinese/build.py` writes a Chinese dictionary the same way from jieba's word list with
+counts (`dict.txt.big` of jieba 0.42.1, MIT, pinned by SHA-256; Simplified and Traditional, about
+583,000 entries made only of CJK Unified Ideographs), costed as a unigram language model.
+`DictionaryProfile::chinese` reads it. CC-CEDICT-based dictionaries were passed over for their
+CC BY-SA terms.
+
 ## Origin and license
 
 The engine derives from [MeCrab](https://github.com/cool-japan/mecrab) (MIT OR Apache-2.0); see
 `crates/morph-dict/LICENSE-MECRAB`. Compiled mecab-ipadic dictionaries carry the acknowledgment
 in `crates/morph-dict/LICENSE-IPADIC`. The Thai dictionary's sources, PyThaiNLP's `words_th.txt`
-and `tnc_freq.txt`, are dedicated to the public domain under CC0 1.0.
+and `tnc_freq.txt`, are dedicated to the public domain under CC0 1.0. The Chinese dictionary's
+source, jieba's `dict.txt.big`, is MIT-licensed; a compiled copy carries `dicts/chinese/LICENSE-JIEBA`.
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT)
 at your option.

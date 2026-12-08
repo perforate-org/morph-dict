@@ -87,6 +87,25 @@ impl DictionaryProfile {
     /// than any entry the build keeps.
     #[must_use]
     pub fn thai() -> Self {
+        Self::surface_words()
+    }
+
+    /// Chinese, over the dictionary `just chinese` builds (`dicts/chinese`): jieba's word list
+    /// (`dict.txt.big`, Simplified and Traditional) as one part of speech, costed as a unigram
+    /// language model from jieba's counts. Chinese does not inflect, so every kept morpheme is
+    /// its own surface; the feature is the class alone, `WORD` (or `SYMBOL` for an unknown
+    /// space, dropped).
+    ///
+    /// An ideograph takes three bytes, so the 64-byte trie walk spans 21 of them, more than any
+    /// entry the build keeps.
+    #[must_use]
+    pub fn chinese() -> Self {
+        Self::surface_words()
+    }
+
+    /// A dictionary of one part of speech whose features are a class, `WORD` or `SYMBOL`: every
+    /// kept morpheme its own surface, `SYMBOL` dropped (the Thai and Chinese builds).
+    fn surface_words() -> Self {
         Self {
             lemma_column: None,
             decomposition: None,
@@ -301,6 +320,11 @@ mod tests {
         assert!(!profile.drops("WORD"));
         assert!(!profile.drops(""));
         assert_eq!(profile.lemma("WORD"), None);
+    }
+
+    #[test]
+    fn chinese_is_thai_shaped() {
+        assert_eq!(DictionaryProfile::chinese(), DictionaryProfile::thai());
     }
 
     #[test]
